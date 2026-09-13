@@ -239,8 +239,7 @@ class RoundedPanel(tk.Canvas):
         window_options: dict[str, int] = {}
         if not self.auto_width:
             window_options["width"] = max(1, width - self.pad_x * 2)
-        if not self.auto_height:
-            window_options["height"] = max(1, height - self.pad_y * 2)
+        window_options["height"] = max(1, height - self.pad_y * 2)
         if window_options:
             self.itemconfigure(self._window, **window_options)
         if self.auto_height or self.auto_width:
@@ -1186,7 +1185,7 @@ class WatchStatusCard(tk.Frame):
             self._legend.grid_remove()
             tk.Label(
                 self._status_grid,
-                text="开始后显示每路状态",
+                text="等待多路任务启动",
                 bg=SOFT_SURFACE,
                 fg=MUTED,
                 anchor="w",
@@ -1220,7 +1219,7 @@ class WatchStatusCard(tk.Frame):
             self._detail_text.insert("end", line, tag)
             self._rendered_rows.append({"label": label, "state": status.state, "detail": detail, "tag": tag})
         if not self._snapshot:
-            self._detail_text.insert("end", "暂无后台计时数据。开始挂宝后这里会显示每路状态。\n", "muted")
+            self._detail_text.insert("end", "暂无多路计时数据，开启挂宝后实时更新。\n", "muted")
         self._detail_text.configure(state="disabled")
 
     def _format_detail(self, status: WatchWorkerStatus) -> str:
@@ -1265,6 +1264,57 @@ def build_onboarding_guide(parent: tk.Misc) -> tk.Toplevel:
     return top
 
 
+def build_about_dialog(parent: tk.Misc) -> tk.Toplevel:
+    """构建现代、美观且符合规范的关于弹窗。"""
+    top = AppDialog(parent, title="关于", width=500, height=400, modal=True)
+    container = tk.Frame(top.content, bg=APP_BG, padx=22, pady=18)
+    container.pack(fill="both", expand=True)
+    container.columnconfigure(0, weight=1)
+
+    header = tk.Frame(container, bg=APP_BG, highlightthickness=0, borderwidth=0)
+    header.grid(row=0, column=0, sticky="ew", pady=(0, 12))
+    header.columnconfigure(0, weight=1)
+
+    title_row = tk.Frame(header, bg=APP_BG, highlightthickness=0, borderwidth=0)
+    title_row.grid(row=0, column=0, sticky="w")
+    tk.Label(title_row, text="守望先锋 B 站直播挂宝", bg=APP_BG, fg=TEXT, font=("Microsoft YaHei UI", 13, "bold")).pack(side="left", padx=(0, 8))
+
+    ver_pill = RoundedPanel(title_row, fill=ACCENT_SOFT, background=APP_BG, radius=6, padding=(6, 2), outline=ACCENT_BORDER, shadow=False, auto_width=True)
+    ver_pill.pack(side="left")
+    tk.Label(ver_pill.inner, text=f"v{__version__}", bg=ACCENT_SOFT, fg=ACCENT, font=("Microsoft YaHei UI", 8, "bold")).pack()
+
+    tk.Label(header, text="简单高效的守望先锋 B 站掉宝自动化工具", bg=APP_BG, fg=MUTED, font=("Microsoft YaHei UI", 9)).grid(row=1, column=0, sticky="w", pady=(3, 0))
+
+    cards_frame = tk.Frame(container, bg=APP_BG, highlightthickness=0, borderwidth=0)
+    cards_frame.grid(row=1, column=0, sticky="nsew", pady=(0, 14))
+    cards_frame.columnconfigure(0, weight=1)
+
+    items = [
+        ("🛡 本地安全保障", "Cookie 与账号凭据仅在本地设备保存，绝不上传至任何第三方服务器。"),
+        ("💡 开源免费声明", "本软件完全免费开源，严禁任何形式的付费倒卖或转售。如已付费请向商家申请退款。"),
+        ("🔗 开源主页", SOURCE_URL),
+    ]
+
+    for idx, (head, desc) in enumerate(items):
+        is_link = idx == 2
+        card = RoundedPanel(cards_frame, fill=SURFACE, background=APP_BG, radius=8, padding=(12, 9), outline=BORDER, shadow=False, auto_height=True)
+        card.grid(row=idx, column=0, sticky="ew", pady=(0, 6))
+        card_inner = card.inner
+        card_inner.columnconfigure(0, weight=1)
+        tk.Label(card_inner, text=head, bg=SURFACE, fg=TEXT, font=("Microsoft YaHei UI", 9, "bold")).grid(row=0, column=0, sticky="w")
+        if is_link:
+            link_lbl = tk.Label(card_inner, text=desc, bg=SURFACE, fg=PRIMARY, font=("Consolas", 8), cursor="hand2")
+            link_lbl.grid(row=1, column=0, sticky="w", pady=(2, 0))
+            link_lbl.bind("<Button-1>", lambda _e: webbrowser.open(SOURCE_URL))
+        else:
+            tk.Label(card_inner, text=desc, bg=SURFACE, fg=MUTED, font=("Microsoft YaHei UI", 8), wraplength=430, justify="left").grid(row=1, column=0, sticky="w", pady=(2, 0))
+
+    btn_row = tk.Frame(container, bg=APP_BG, highlightthickness=0, borderwidth=0)
+    btn_row.grid(row=2, column=0, sticky="e")
+    PillButton(btn_row, "确定", top.request_close, fill=PRIMARY, active_fill=PRIMARY_ACTIVE, height=32, width=88).pack()
+    return top
+
+
 def build_text_dialog(
     parent: tk.Misc,
     *,
@@ -1285,7 +1335,7 @@ def build_text_dialog(
     tk.Label(container, text=heading, bg=APP_BG, fg=TEXT, font=("Microsoft YaHei UI", 16, "bold")).grid(row=0, column=0, sticky="w")
     tk.Label(
         container,
-        text="这些内容只用于说明，不会改变当前运行状态。",
+        text="配置说明与常见问题排查指引",
         bg=APP_BG,
         fg=MUTED,
         font=("Microsoft YaHei UI", 9),
@@ -1510,7 +1560,7 @@ class App(tk.Tk):
         self.reward_status_var = tk.StringVar(value="领奖：未开始")
         self.status_hint_var = tk.StringVar(value="点击「开始挂宝」启动")
         self.progress_title_var = tk.StringVar(value="未开始")
-        self.progress_detail_var = tk.StringVar(value="开始后显示观看分钟数")
+        self.progress_detail_var = tk.StringVar(value="等待开启挂宝")
         self.started_at: datetime | None = None
         self._activity_target_minutes: list[float] = []
         self._progress_terminal = True
@@ -1519,7 +1569,7 @@ class App(tk.Tk):
         self.backend_next_var = tk.StringVar(value="启动后更新")
         self.backend_network_var = tk.StringVar(value="未启动")
         self.reward_title_var = tk.StringVar(value="未开始")
-        self.reward_detail_var = tk.StringVar(value="开始后检查是否有奖励可领取")
+        self.reward_detail_var = tk.StringVar(value="等待任务检查")
         self.advanced_visible_var = tk.BooleanVar(value=True)
         self.status_label: ttk.Label | None = None
         self._compact_layout = False
@@ -1701,6 +1751,7 @@ class App(tk.Tk):
         side = tk.Frame(body, bg=APP_BG, highlightthickness=0, borderwidth=0)
         side.grid(row=0, column=0, sticky="nsew", padx=(16, 8), pady=(12, 12))
         side.columnconfigure(0, weight=1)
+        side.rowconfigure(0, weight=1)
 
         work = tk.Frame(body, bg=APP_BG, highlightthickness=0, borderwidth=0)
         work.grid(row=0, column=1, sticky="nsew", padx=(8, 16), pady=(12, 12))
@@ -1719,7 +1770,7 @@ class App(tk.Tk):
         status_left = tk.Frame(statusbar, bg=HEADER_BG, highlightthickness=0, borderwidth=0)
         status_left.grid(row=0, column=0, sticky="w", padx=28)
         self._computer_icon(status_left, background=HEADER_BG).pack(side="left", padx=(0, 8))
-        tk.Label(status_left, text="Cookie 仅本机保存", bg=HEADER_BG, fg=MUTED, font=("Microsoft YaHei UI", 9, "bold")).pack(side="left")
+        tk.Label(status_left, text=f"本地模式 · 版本: v{__version__}", bg=HEADER_BG, fg=MUTED, font=("Microsoft YaHei UI", 9)).pack(side="left")
 
         status_right = tk.Frame(statusbar, bg=HEADER_BG, highlightthickness=0, borderwidth=0)
         status_right.grid(row=0, column=1, sticky="e", padx=28)
@@ -1765,11 +1816,16 @@ class App(tk.Tk):
         settings_scrollbar.grid_remove()
         settings_host = tk.Frame(settings_canvas, bg=APP_BG, highlightthickness=0, borderwidth=0)
         settings_host.columnconfigure(0, weight=1)
+        settings_host.rowconfigure(0, weight=1)
         settings_window = settings_canvas.create_window(0, 0, anchor="nw", window=settings_host)
-        settings_canvas.bind(
-            "<Configure>",
-            lambda event: settings_canvas.itemconfigure(settings_window, width=max(1, event.width)),
-        )
+        def _on_canvas_configure(event: tk.Event) -> None:
+            ch = settings_host.winfo_reqheight()
+            settings_canvas.itemconfigure(
+                settings_window,
+                width=max(1, event.width),
+                height=max(event.height, ch),
+            )
+        settings_canvas.bind("<Configure>", _on_canvas_configure)
         settings_host.bind(
             "<Configure>",
             lambda _event: settings_canvas.configure(scrollregion=settings_canvas.bbox("all")),
@@ -1777,57 +1833,53 @@ class App(tk.Tk):
         self.settings_canvas = settings_canvas
         self.bind_all("<MouseWheel>", self._scroll_settings_workspace, add="+")
 
-        credential_panel = RoundedPanel(settings_host, fill=SURFACE, background=APP_BG, radius=12, padding=(16, 14), min_height=600, outline=BORDER, shadow=True, auto_height=True)
+        credential_panel = RoundedPanel(settings_host, fill=SURFACE, background=APP_BG, radius=12, padding=(16, 10), min_height=530, outline=BORDER, shadow=True, auto_height=True)
         self.credential_panel = credential_panel
         credential_panel.grid(row=0, column=0, sticky="nsew")
         cookie = credential_panel.inner
         cookie.columnconfigure(0, weight=1)
-        cookie.rowconfigure(2, weight=1)
+        cookie.rowconfigure(3, weight=1)
 
-        self._section_title(cookie, "账号与凭据", "credential", background=SURFACE).grid(row=0, column=0, sticky="w", pady=(0, 10))
-
-        account_panel = RoundedPanel(cookie, fill=SOFT_SURFACE, background=SURFACE, radius=8, padding=(12, 10), min_height=136, outline=BORDER, shadow=False, auto_height=True)
-        account_panel.grid(row=1, column=0, sticky="ew", pady=(0, 8))
-        account = account_panel.inner
-        account.columnconfigure(0, weight=1)
-
-        list_header = tk.Frame(account, bg=SOFT_SURFACE, highlightthickness=0, borderwidth=0)
-        list_header.grid(row=0, column=0, sticky="ew")
-        list_header.columnconfigure(0, weight=1)
-        tk.Label(list_header, text="挂机账号", bg=SOFT_SURFACE, fg=TEXT, font=("Microsoft YaHei UI", 10, "bold")).grid(row=0, column=0, sticky="w")
+        card_header = tk.Frame(cookie, bg=SURFACE, highlightthickness=0, borderwidth=0)
+        card_header.grid(row=0, column=0, sticky="ew", pady=(0, 6))
+        card_header.columnconfigure(0, weight=1)
+        self._section_title(card_header, "账号与凭据", "credential", background=SURFACE).grid(row=0, column=0, sticky="w")
         LabelButton(
-            list_header,
+            card_header,
             "+ 添加账号",
             self._new_account,
             fill=ACCENT_SOFT,
             foreground=ACCENT,
             active_fill=ACCENT_SOFT_ACTIVE,
-            height=24,
+            height=26,
             width=78,
             font=("Microsoft YaHei UI", 8, "bold"),
             radius=8,
         ).grid(row=0, column=1, sticky="e")
-        self._account_check_frame = tk.Frame(account, bg=SOFT_SURFACE, highlightthickness=0, borderwidth=0)
-        self._account_check_frame.grid(row=1, column=0, sticky="ew", pady=(4, 0))
+
+        account = tk.Frame(cookie, bg=SURFACE, highlightthickness=0, borderwidth=0)
+        account.grid(row=1, column=0, sticky="ew", pady=(0, 2))
+        account.columnconfigure(0, weight=1)
+
+        tk.Label(account, text="挂机账号", bg=SURFACE, fg=MUTED, font=("Microsoft YaHei UI", 8, "bold")).grid(row=0, column=0, sticky="w", pady=(0, 4))
+        self._account_check_frame = tk.Frame(account, bg=SURFACE, highlightthickness=0, borderwidth=0)
+        self._account_check_frame.grid(row=1, column=0, sticky="ew", pady=(0, 6))
         self._build_account_checklist()
 
-        tk.Frame(account, bg=BORDER, height=1, highlightthickness=0, borderwidth=0).grid(row=2, column=0, sticky="ew", pady=(6, 5))
-
-        tk.Label(account, text="账号名称", bg=SOFT_SURFACE, fg=MUTED, font=("Microsoft YaHei UI", 8, "bold")).grid(row=3, column=0, sticky="w")
-        account_entry_box = RoundedPanel(account, fill=SURFACE, background=SOFT_SURFACE, radius=8, padding=(10, 5), min_height=32, outline=FIELD_OUTLINE, shadow=False, auto_height=False)
-        account_entry_box.grid(row=4, column=0, sticky="ew", pady=(3, 0))
+        tk.Label(account, text="账号名称", bg=SURFACE, fg=MUTED, font=("Microsoft YaHei UI", 8, "bold")).grid(row=2, column=0, sticky="w")
+        account_entry_box = RoundedPanel(account, fill=FIELD_BG, background=SURFACE, radius=8, padding=(10, 5), min_height=32, outline=BORDER, shadow=False, auto_height=False)
+        account_entry_box.grid(row=3, column=0, sticky="ew", pady=(3, 6))
         account_entry_box.inner.columnconfigure(0, weight=1)
-        tk.Entry(account_entry_box.inner, textvariable=self.account_name_var, borderwidth=0, relief="flat", bg=SURFACE, fg=TEXT, insertbackground=TEXT, font=("Microsoft YaHei UI", 9)).grid(row=0, column=0, sticky="ew")
+        tk.Entry(account_entry_box.inner, textvariable=self.account_name_var, borderwidth=0, relief="flat", bg=FIELD_BG, fg=TEXT, insertbackground=TEXT, font=("Microsoft YaHei UI", 9)).grid(row=0, column=0, sticky="ew")
 
-        tk.Frame(account, bg=BORDER, height=1, highlightthickness=0, borderwidth=0).grid(row=5, column=0, sticky="ew", pady=(5, 4))
-        tk.Label(account, text="直播间房号", bg=SOFT_SURFACE, fg=MUTED, font=("Microsoft YaHei UI", 8, "bold")).grid(row=6, column=0, sticky="w")
+        tk.Label(account, text="直播间房号", bg=SURFACE, fg=MUTED, font=("Microsoft YaHei UI", 8, "bold")).grid(row=4, column=0, sticky="w")
 
-        room_box = RoundedPanel(account, fill=SURFACE, background=SOFT_SURFACE, radius=8, padding=(10, 4), min_height=32, outline=FIELD_OUTLINE, shadow=False, auto_height=False)
-        room_box.grid(row=7, column=0, sticky="ew", pady=(3, 0))
+        room_box = RoundedPanel(account, fill=FIELD_BG, background=SURFACE, radius=8, padding=(10, 4), min_height=32, outline=BORDER, shadow=False, auto_height=False)
+        room_box.grid(row=5, column=0, sticky="ew", pady=(3, 0))
         room_box.inner.columnconfigure(0, weight=1)
-        self.room_entry = tk.Entry(room_box.inner, textvariable=self.room_var, borderwidth=0, relief="flat", bg=SURFACE, fg=TEXT, insertbackground=TEXT, font=("Microsoft YaHei UI", 9))
+        self.room_entry = tk.Entry(room_box.inner, textvariable=self.room_var, borderwidth=0, relief="flat", bg=FIELD_BG, fg=TEXT, insertbackground=TEXT, font=("Microsoft YaHei UI", 9))
         self.room_entry.grid(row=0, column=0, sticky="ew")
-        self.room_placeholder = tk.Label(room_box.inner, text="填写直播间房号或链接", bg=SURFACE, fg=FAINT, font=("Microsoft YaHei UI", 8))
+        self.room_placeholder = tk.Label(room_box.inner, text="填写直播间房号或链接", bg=FIELD_BG, fg=FAINT, font=("Microsoft YaHei UI", 8))
         self.room_placeholder.grid(row=0, column=0, sticky="w")
         self.room_placeholder.bind("<Button-1>", lambda _event: self.room_entry.focus_set())
         self.room_entry.bind("<FocusIn>", lambda _event: self._refresh_room_placeholder())
@@ -1861,8 +1913,10 @@ class App(tk.Tk):
         )
         self.open_room_button.grid(row=0, column=2, sticky="e")
 
+        self._soft_divider(cookie).grid(row=2, column=0, sticky="ew", pady=(6, 6))
+
         flow = tk.Frame(cookie, bg=SURFACE, highlightthickness=0, borderwidth=0)
-        flow.grid(row=2, column=0, sticky="nsew")
+        flow.grid(row=3, column=0, sticky="nsew")
         flow.columnconfigure(0, weight=1)
         flow.rowconfigure(7, weight=1)
 
@@ -1874,7 +1928,7 @@ class App(tk.Tk):
         LabelButton(flow, "自动获取 Cookie", self._capture_cookie, fill=PRIMARY, foreground="#ffffff", active_fill=PRIMARY_ACTIVE, height=36, font=("Microsoft YaHei UI", 9, "bold"), radius=8, shadow=False).grid(row=1, column=0, sticky="ew", pady=(4, 0))
         LabelButton(flow, "只打开登录页（手动）", self._open_cookie_login_page, fill=SECONDARY, foreground=TEXT, active_fill=SECONDARY_ACTIVE, height=30, font=("Microsoft YaHei UI", 8), radius=8, outline=BUTTON_OUTLINE).grid(row=2, column=0, sticky="ew", pady=(4, 0))
 
-        self._soft_divider(flow).grid(row=3, column=0, sticky="ew", pady=5)
+        self._soft_divider(flow).grid(row=3, column=0, sticky="ew", pady=(5, 5))
 
         cookie_header = tk.Frame(flow, bg=SURFACE, highlightthickness=0, borderwidth=0)
         cookie_header.grid(row=4, column=0, sticky="ew")
@@ -1882,7 +1936,7 @@ class App(tk.Tk):
         tk.Label(cookie_header, text="Cookie 内容", bg=SURFACE, fg=TEXT, font=("Microsoft YaHei UI", 10, "bold")).grid(row=0, column=0, sticky="w")
         tk.Label(cookie_header, textvariable=self.cookie_validation_var, bg=SURFACE, fg=MUTED, font=("Microsoft YaHei UI", 8, "bold")).grid(row=0, column=1, sticky="e")
 
-        cookie_box = RoundedPanel(flow, fill=FIELD_BG, background=SURFACE, radius=8, padding=(4, 4), min_height=84, outline=BORDER, shadow=False, auto_height=False)
+        cookie_box = RoundedPanel(flow, fill=FIELD_BG, background=SURFACE, radius=8, padding=(4, 4), min_height=80, outline=BORDER, shadow=False, auto_height=False)
         self.cookie_box = cookie_box
         cookie_box.grid(row=5, column=0, sticky="ew", pady=(3, 0))
         cookie_box.inner.columnconfigure(0, weight=1)
@@ -1916,6 +1970,30 @@ class App(tk.Tk):
         LabelButton(cookie_actions, "B站验证", self._validate_cookie_text, fill=SECONDARY, foreground=MUTED, active_fill=SECONDARY_ACTIVE, height=32, width=64, font=("Microsoft YaHei UI", 8), radius=8, outline=BUTTON_OUTLINE).grid(row=0, column=2, sticky="e", padx=(0, 4))
         LabelButton(cookie_actions, "清空", self._clear_cookie_text, fill=SECONDARY, foreground=MUTED, active_fill=SECONDARY_ACTIVE, height=32, width=50, font=("Microsoft YaHei UI", 8), radius=8, outline=BUTTON_OUTLINE).grid(row=0, column=3, sticky="e")
         self._refresh_account_editor_actions()
+
+        tk.Frame(flow, bg=SURFACE, highlightthickness=0, borderwidth=0).grid(row=7, column=0, sticky="nsew")
+
+        sec_badge = RoundedPanel(
+            flow,
+            fill=SOFT_SURFACE,
+            background=SURFACE,
+            radius=8,
+            padding=(10, 7),
+            outline=BORDER,
+            shadow=False,
+            auto_height=True,
+        )
+        sec_badge.grid(row=8, column=0, sticky="ew", pady=(8, 0))
+        sec_inner = sec_badge.inner
+        sec_inner.columnconfigure(0, weight=1)
+        tk.Label(
+            sec_inner,
+            text="🔒 账号凭据仅保存在本机，不会上传至任何第三方服务器",
+            bg=SOFT_SURFACE,
+            fg=MUTED,
+            font=("Microsoft YaHei UI", 8),
+            anchor="center",
+        ).grid(row=0, column=0, sticky="ew")
 
         hidden = tk.Frame(parent, bg=APP_BG, highlightthickness=0, borderwidth=0)
         hidden.grid(row=1, column=0, sticky="ew")
@@ -2482,7 +2560,7 @@ class App(tk.Tk):
         self.execution_intro = intro
         intro.grid(row=0, column=0, rowspan=2, sticky="w", padx=(0, 14))
         tk.Label(intro, text="执行控制", bg=SURFACE, fg=TEXT, font=("Microsoft YaHei UI", 12, "bold")).pack(anchor="w")
-        tk.Label(intro, text="启动、领奖与连接设置", bg=SURFACE, fg=MUTED, font=("Microsoft YaHei UI", 8)).pack(anchor="w", pady=(3, 0))
+        tk.Label(intro, text="设置与操作", bg=SURFACE, fg=MUTED, font=("Microsoft YaHei UI", 8)).pack(anchor="w", pady=(3, 0))
 
         label_font = ("Microsoft YaHei UI", 8, "bold")
         tk.Label(controls, text="观看线程", bg=SURFACE, fg=MUTED, font=label_font).grid(row=0, column=1, sticky="sw", padx=(0, 12), pady=(0, 4))
@@ -2592,7 +2670,7 @@ class App(tk.Tk):
         self.progress_detail_label.grid(row=1, column=1, sticky="nw")
         self.progress_text = tk.Text(progress_pane, height=1, wrap="word", state="disabled", borderwidth=0, relief="flat", bg=SURFACE, fg=SURFACE, insertbackground=SURFACE, highlightthickness=0, font=("Microsoft YaHei UI", 1))
         self.progress_text.grid(row=2, column=0, sticky="ew")
-        self._progress_log("等待任务检查。开始挂宝后，这里会显示本次可挂任务、剩余分钟和领取状态。")
+        self._progress_log("就绪，点击“开始挂宝”启动后台任务检查。")
 
         status_cell = RoundedPanel(overview, fill=SURFACE, background=APP_BG, radius=12, padding=(14, 14), min_height=176, outline=BORDER, shadow=True, auto_height=False)
         self.status_cell = status_cell
@@ -2677,7 +2755,7 @@ class App(tk.Tk):
         self.log_title_group = title_group
         title_group.grid(row=0, column=0, sticky="w")
         self._section_title(title_group, "运行日志", "log", background=SURFACE).grid(row=0, column=0, sticky="w")
-        tk.Label(title_group, text="实时记录程序运行与任务处理情况", bg=SURFACE, fg=MUTED, font=("Microsoft YaHei UI", 9)).grid(row=1, column=0, sticky="w", pady=(3, 0))
+        tk.Label(title_group, text="实时记录任务与领奖状态", bg=SURFACE, fg=MUTED, font=("Microsoft YaHei UI", 9)).grid(row=1, column=0, sticky="w", pady=(3, 0))
         tools = tk.Frame(log_head, bg=SURFACE, highlightthickness=0, borderwidth=0)
         self.log_tools = tools
         tools.grid(row=0, column=1, sticky="e")
@@ -2728,11 +2806,11 @@ class App(tk.Tk):
         self.log_empty_canvas = tk.Canvas(log_wrap.inner, bg=FIELD_BG, highlightthickness=0, borderwidth=0)
         self.log_empty_canvas.place(relx=0, rely=0, relwidth=1, relheight=1)
         self.log_empty_canvas.bind("<Configure>", lambda _event: self._draw_log_empty_skeleton())
-        self.log_empty_label = tk.Label(log_wrap.inner, text="运行日志已展开", bg=FIELD_BG, fg=MUTED, font=("Microsoft YaHei UI", 11, "bold"))
+        self.log_empty_label = tk.Label(log_wrap.inner, text="暂无运行日志", bg=FIELD_BG, fg=MUTED, font=("Microsoft YaHei UI", 11, "bold"))
         self.log_empty_label.place(x=24, y=24, anchor="nw")
         self.log_empty_detail_label = tk.Label(
             log_wrap.inner,
-            text="开始挂宝后，登录、计时、任务和领奖记录会逐条显示在这里。",
+            text="开启挂宝后，直播连接、观看计时与领奖记录将在此显示。",
             bg=FIELD_BG,
             fg=FAINT,
             font=("Microsoft YaHei UI", 9),
@@ -2869,7 +2947,7 @@ class App(tk.Tk):
         progress_scrollbar = ttk.Scrollbar(progress_wrap.inner, orient="vertical", command=self.progress_text.yview, style="Vertical.TScrollbar")
         progress_scrollbar.grid(row=0, column=1, sticky="ns", padx=(4, 0))
         self.progress_text.configure(yscrollcommand=progress_scrollbar.set)
-        self._progress_log("等待任务检查。开始挂宝后，这里会显示本次可挂任务、剩余分钟和领取状态。")
+        self._progress_log("就绪，点击“开始挂宝”启动后台任务检查。")
 
         self.watch_status_card = WatchStatusCard(parent, background=APP_BG)
         self.watch_status_card.grid(row=0, column=1, sticky="nsew", padx=(0, 28))
@@ -3221,7 +3299,7 @@ class App(tk.Tk):
             self._apply_layout_sizes(
                 commandbar=68,
                 statusbar=42,
-                credential=700,
+                credential=530,
                 cookie=78,
                 cookie_lines=2,
                 overview=192,
@@ -3236,7 +3314,7 @@ class App(tk.Tk):
             self._apply_layout_sizes(
                 commandbar=72,
                 statusbar=46,
-                credential=716,
+                credential=550,
                 cookie=92,
                 cookie_lines=3,
                 overview=198,
@@ -4320,19 +4398,8 @@ class App(tk.Tk):
             self.room_entry.focus_set()
 
     def _show_about_dialog(self) -> tk.Toplevel:
-        return build_text_dialog(
-            self,
-            title="关于",
-            heading="守望先锋 B 站直播挂宝",
-            body=(
-                f"版本：v{__version__}\n\n"
-                "Cookie 仅保存在本机，不会上传到任何服务器。\n\n"
-                "本软件完全免费，请勿从任何商家购买；如已购买，请向商家申请退款。\n\n"
-                f"开源地址\n{SOURCE_URL}"
-            ),
-            width=540,
-            height=430,
-        )
+        return build_about_dialog(self)
+
 
     def _clear_cookie_text(self) -> None:
         self.cookie_text.delete("1.0", "end")
@@ -4519,31 +4586,25 @@ class App(tk.Tk):
             getattr(self.config_data, "account_name", None),
         )
         if not account_names:
-            tk.Label(
-                frame,
-                text="还没有保存的账号，点击右上角添加",
-                bg=frame_bg,
-                fg=FAINT,
-                font=("Microsoft YaHei UI", 9),
-                anchor="w",
-            ).pack(fill="x", pady=(5, 4))
-            return
+            default_name = editing_name or getattr(self.config_data, "account_name", None) or "默认账号"
+            account_names = [default_name]
+            active.add(default_name)
         for name in account_names:
             checked = previous_checks.get(name)
             if checked is None:
-                checked = name in active
+                checked = name in active or (len(account_names) == 1)
             var = tk.BooleanVar(value=checked)
             self.account_checks[name] = var
-            is_current = name == editing_name
-            row_fill = ACCENT_SOFT if is_current else SURFACE
+            is_current = name == editing_name or (not editing_name and name == account_names[0])
+            row_fill = ACCENT_SOFT if is_current else FIELD_BG
             row_panel = RoundedPanel(
                 frame,
                 fill=row_fill,
                 background=frame_bg,
-                radius=10,
+                radius=8,
                 padding=(9, 4),
-                min_height=34,
-                outline=ACCENT_BORDER if is_current else SUBTLE_OUTLINE,
+                min_height=32,
+                outline=ACCENT_BORDER if is_current else BORDER,
                 shadow=False,
                 auto_height=False,
             )
@@ -4563,25 +4624,27 @@ class App(tk.Tk):
                 text=name,
                 bg=row_fill,
                 fg=ACCENT if is_current else TEXT,
-                font=("Microsoft YaHei UI", 10, "bold" if is_current else "normal"),
+                font=("Microsoft YaHei UI", 9, "bold" if is_current else "normal"),
                 anchor="w",
                 cursor="hand2",
             )
             name_label.grid(row=0, column=1, sticky="ew")
-            delete_button = LabelButton(
-                row,
-                "删除",
-                lambda n=name: self._delete_account(n),
-                fill=DANGER_BG if is_current else row_fill,
-                foreground=DANGER,
-                active_fill="#ffe4e6",
-                height=24,
-                width=46,
-                font=("Microsoft YaHei UI", 8, "bold"),
-                radius=9,
-                outline="#fecdd3" if is_current else "",
-            )
-            delete_button.grid(row=0, column=2, sticky="e", padx=(8, 0))
+            is_saved = any(account.name == name for account in self.config_data.accounts)
+            if is_saved and len(self.config_data.accounts) > 1:
+                delete_button = LabelButton(
+                    row,
+                    "删除",
+                    lambda n=name: self._delete_account(n),
+                    fill=DANGER_BG if is_current else row_fill,
+                    foreground=DANGER,
+                    active_fill="#ffe4e6",
+                    height=22,
+                    width=42,
+                    font=("Microsoft YaHei UI", 8),
+                    radius=7,
+                    outline="#fecdd3" if is_current else "",
+                )
+                delete_button.grid(row=0, column=2, sticky="e", padx=(8, 0))
             for selectable in (row_panel, row, name_label):
                 selectable.bind("<Button-1>", lambda _event, n=name: self._select_account_for_edit(n))
 
@@ -4792,7 +4855,7 @@ class App(tk.Tk):
             self,
             title="删除账号",
             heading=f"删除“{target_name}”？",
-            body="只会删除本机保存的账号名称和 Cookie，不会影响 B 站账号本身。",
+            body="仅从本机配置中移除该账号凭据，不影响 B 站账号本身。",
             confirm_text="确认删除",
             on_confirm=lambda: self._perform_delete_account(target_name),
         )
@@ -4949,7 +5012,7 @@ class App(tk.Tk):
         self.elapsed_status_var.set("计时：运行中")
         self.reward_status_var.set("领奖：未到条件")
         self.reward_title_var.set("未到领取条件")
-        self.reward_detail_var.set("任务完成后这里会显示可领取")
+        self.reward_detail_var.set("任务完成后可在此处领取")
         start_message = (
             f"已启动 {len(account_options)} 个账号并行：房间 {config.room_id}，"
             f"每账号 {config.watch_threads} 路独立计时，自动领奖={'开启' if config.auto_claim else '关闭'}"
@@ -5542,15 +5605,15 @@ class App(tk.Tk):
             self.progress_detail_var.set("正在等待 B 站返回任务进度。")
             if hasattr(self, "reward_title_var") and self.reward_title_var.get() in {"未开始", "待检查", "待同步", "等待同步", "--"}:
                 self.reward_title_var.set("未到领取条件")
-                self.reward_detail_var.set("任务完成后这里会显示可领取")
+                self.reward_detail_var.set("任务完成后可在此处领取")
                 self.reward_status_var.set("领奖：未到条件")
             return
         if "等待任务检查" in text or "未启动" in text:
             self.progress_ring.set_state(text="待启动", caption="", value=0.0, color=ACCENT)
             self.progress_title_var.set("未开始")
-            self.progress_detail_var.set("开始后显示观看分钟数")
+            self.progress_detail_var.set("等待开启挂宝")
             self.reward_title_var.set("未开始")
-            self.reward_detail_var.set("开始后检查是否有奖励可领取")
+            self.reward_detail_var.set("等待任务检查")
 
     def _remember_activity_targets(self, message: str) -> None:
         minutes: list[float] = []
