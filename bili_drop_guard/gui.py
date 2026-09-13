@@ -220,15 +220,15 @@ class RoundedPanel(tk.Canvas):
         return max(child.winfo_reqheight() for child in children)
 
     def _redraw(self, _event: tk.Event | None = None) -> None:
+        width = max(1, self.winfo_width())
+        height = max(1, self.winfo_height())
+        state = (width, height, self.fill, self.outline, self.shadow, self.radius)
+        if state == getattr(self, "_last_drawn_state", None):
+            return
+        self._last_drawn_state = state
         self.delete("panel")
         self.delete("shadow")
         self.delete("panel_image")
-        width = max(1, self.winfo_width())
-        height = max(1, self.winfo_height())
-        # Tk Canvas 的平滑曲线已足以绘制这些纯色卡片。旧实现会在每次
-        # <Configure> 时用 Pillow 创建 3 倍大图、做高斯模糊再缩放；首屏
-        # 25 次重绘中仅这一项就会占用约 600 ms，并让窗口出现后仍明显卡顿。
-        # 改用矢量项后也不再需要在 Tk 中上传整张 PhotoImage。
         self._panel_image = None
         if self.shadow and width > 8 and height > 8:
             self._rounded_rect(2, 4, width - 2, height - 1, self.radius, fill=PANEL_SHADOW, outline="", tags="shadow")
@@ -320,11 +320,15 @@ class PillButton(tk.Canvas):
         self._redraw()
 
     def _redraw(self) -> None:
-        self.delete("all")
         width = max(1, self.winfo_width())
         height = max(self._button_height, self.winfo_height())
         if self.winfo_height() < self._button_height:
             self.configure(height=self._button_height)
+        state = (width, height, self.fill, self.text, self.foreground, self.outline)
+        if state == getattr(self, "_last_drawn_state", None):
+            return
+        self._last_drawn_state = state
+        self.delete("all")
         radius = min(7, height // 2)
         self.create_polygon(
             radius, 1, width - radius, 1, width, 1, width, radius,
@@ -465,13 +469,15 @@ class LabelButton(tk.Canvas):
         self._draw_button(self.normal_fill, self.normal_foreground)
 
     def _draw_button(self, fill: str, foreground: str) -> None:
-        self.delete("all")
         width = max(1, self.winfo_width())
         height = max(self._height, self.winfo_height())
         if self.winfo_height() < self._height:
             self.configure(height=self._height)
-        # 按钮同样保持为 Canvas 矢量项，避免初次布局时为每个按钮重复
-        # 创建并上传 3 倍分辨率位图。阴影由低成本的偏移轮廓表达。
+        state = (width, height, fill, foreground, self.text, self.outline, self.shadow, self.radius)
+        if state == getattr(self, "_last_drawn_state", None):
+            return
+        self._last_drawn_state = state
+        self.delete("all")
         self._button_image = None
         if self.shadow and width > 5 and height > 5:
             shadow_radius = self.radius
@@ -846,35 +852,46 @@ class ProgressRing(tk.Canvas):
         self._redraw()
 
     def _redraw(self) -> None:
+        width = max(1, self.winfo_width())
+        height = max(1, self.winfo_height())
+        size = max(76, min(max(width, height), 132))
+        state = (width, height, self.text, round(self.value, 3), self.color)
+        if state == getattr(self, "_last_drawn_state", None):
+            return
+        self._last_drawn_state = state
         self.delete("all")
-        size = max(72, min(max(self.winfo_width(), self.winfo_height()), 132))
-        if Image is not None and ImageDraw is not None and ImageTk is not None:
+        if not hasattr(self, "_ring_cache"):
+            self._ring_cache: dict[tuple[int, float, str], ImageTk.PhotoImage] = {}
+        cache_key = (size, round(self.value, 2), self.color)
+        if cache_key in self._ring_cache:
+            self._ring_image = self._ring_cache[cache_key]
+            self.create_image(width // 2, height // 2, anchor="center", image=self._ring_image)
+        elif Image is not None and ImageDraw is not None and ImageTk is not None:
             try:
                 scale = 3
                 image = Image.new("RGBA", (size * scale, size * scale), (0, 0, 0, 0))
                 draw = ImageDraw.Draw(image)
-                pad = 10 * scale
-                width = 10 * scale
+                pad = 7 * scale
+                ring_w = 7 * scale
                 box = (pad, pad, size * scale - pad, size * scale - pad)
-                draw.ellipse(box, outline=self._rgba("#e5edf7", 255), width=width)
+                draw.ellipse(box, outline=self._rgba("#e5edf7", 255), width=ring_w)
                 extent = max(0.0, min(1.0, self.value)) * 360
                 if extent > 0:
-                    draw.arc(box, start=-90, end=-90 + extent, fill=self._rgba(self.color, 255), width=width)
+                    draw.arc(box, start=-90, end=-90 + extent, fill=self._rgba(self.color, 255), width=ring_w)
                 else:
-                    draw.arc(box, start=-90, end=-62, fill=self._rgba(ACCENT, 180), width=width)
+                    draw.arc(box, start=-90, end=-62, fill=self._rgba(ACCENT, 180), width=ring_w)
                 image = image.resize((size, size), Image.Resampling.LANCZOS)
-                self._ring_image = ImageTk.PhotoImage(image)
-                self.create_image((self.winfo_width() or size) // 2, (self.winfo_height() or size) // 2, anchor="center", image=self._ring_image)
+                self._ring_image = ImageTk.PhotoImage(image, master=self)
+                if len(self._ring_cache) < 32:
+                    self._ring_cache[cache_key] = self._ring_image
+                self.create_image(width // 2, height // 2, anchor="center", image=self._ring_image)
             except Exception:
                 self._draw_canvas_ring(size)
         else:
             self._draw_canvas_ring(size)
-        cx = (self.winfo_width() or size) // 2
-        cy = (self.winfo_height() or size) // 2
-        text_size = 12 if size < 90 or len(self.text) >= 4 else 15
-        # 圆环只承担一个信息层级：状态或百分比。第二行说明会和右侧标题、详情
-        # 重复，并在默认窗口宽度下挤成一团，所以 caption 仅保留为状态兼容字段，
-        # 不再绘制。
+        cx = width // 2
+        cy = height // 2
+        text_size = 10 if len(self.text) >= 3 else 12
         self.create_text(cx, cy, text=self.text, fill=TEXT, font=("Microsoft YaHei UI", text_size, "bold"), anchor="center")
 
     def _draw_canvas_ring(self, size: int) -> None:
@@ -907,21 +924,19 @@ class NumberInput(tk.Frame):
         background: str = SURFACE,
         width: int = 112,
     ) -> None:
-        # 两侧按钮、面板内边距和三位数字输入框至少需要 124px。此前执行栏传入
-        # 104px 时，变量实际是 100，但输入框只剩 20px，界面会把它裁成“10”。
-        width = max(width, 124)
-        super().__init__(parent, width=width, height=38, bg=background, highlightthickness=0, borderwidth=0)
+        width = max(width, 116)
+        super().__init__(parent, width=width, height=32, bg=background, highlightthickness=0, borderwidth=0)
         self.variable = variable
         self.minimum = minimum
         self.maximum = maximum
         self.pack_propagate(False)
         self.grid_propagate(False)
 
-        panel = RoundedPanel(self, fill=SOFT_SURFACE, background=background, radius=18, padding=(4, 4), min_height=38, outline=BORDER, shadow=False, auto_height=False)
+        panel = RoundedPanel(self, fill=SOFT_SURFACE, background=background, radius=8, padding=(2, 2), min_height=32, outline=BORDER, shadow=False, auto_height=False)
         panel.pack(fill="both", expand=True)
         panel.inner.columnconfigure(1, weight=1)
 
-        PillButton(panel.inner, "−", lambda: self._set_value(self._current_value() - 1), fill=SOFT_SURFACE, foreground=MUTED, active_fill=SECONDARY_ACTIVE, height=28, width=34, font=("Microsoft YaHei UI", 13, "bold")).grid(row=0, column=0, sticky="nsw")
+        PillButton(panel.inner, "−", lambda: self._set_value(self._current_value() - 1), fill=SOFT_SURFACE, foreground=MUTED, active_fill=SECONDARY_ACTIVE, height=26, width=28, font=("Microsoft YaHei UI", 11, "bold")).grid(row=0, column=0, sticky="nsw")
         self.entry = tk.Entry(
             panel.inner,
             textvariable=self.variable,
@@ -931,11 +946,11 @@ class NumberInput(tk.Frame):
             bg=SOFT_SURFACE,
             fg=TEXT,
             insertbackground=TEXT,
-            font=("Microsoft YaHei UI", 11, "bold"),
-            width=4,
+            font=("Microsoft YaHei UI", 10, "bold"),
+            width=3,
         )
-        self.entry.grid(row=0, column=1, sticky="nsew", padx=4)
-        PillButton(panel.inner, "+", lambda: self._set_value(self._current_value() + 1), fill=SOFT_SURFACE, foreground=MUTED, active_fill=SECONDARY_ACTIVE, height=28, width=34, font=("Microsoft YaHei UI", 13, "bold")).grid(row=0, column=2, sticky="nse")
+        self.entry.grid(row=0, column=1, sticky="nsew", padx=2)
+        PillButton(panel.inner, "+", lambda: self._set_value(self._current_value() + 1), fill=SOFT_SURFACE, foreground=MUTED, active_fill=SECONDARY_ACTIVE, height=26, width=28, font=("Microsoft YaHei UI", 11, "bold")).grid(row=0, column=2, sticky="nse")
 
         self.entry.bind("<FocusOut>", lambda _event: self._commit())
         self.entry.bind("<Return>", lambda _event: self._commit())
@@ -953,7 +968,7 @@ class NumberInput(tk.Frame):
         self._set_value(self._current_value())
 
 
-class ToggleSwitch(tk.Canvas):
+class SwitchToggle(tk.Canvas):
     def __init__(
         self,
         parent: tk.Misc,
@@ -962,8 +977,8 @@ class ToggleSwitch(tk.Canvas):
         *,
         checked: bool = False,
         background: str = HEADER_BG,
-        width: int = 92,
-        height: int = 30,
+        width: int = 82,
+        height: int = 28,
     ) -> None:
         super().__init__(parent, width=width, height=height, bg=background, highlightthickness=0, borderwidth=0, cursor="hand2")
         self.text = text
@@ -987,13 +1002,23 @@ class ToggleSwitch(tk.Canvas):
         self.set_checked("开启" in text, text)
 
     def _draw(self) -> None:
-        self.delete("all")
         width = max(self.width, self.winfo_width())
         height = max(self.height, self.winfo_height())
+        state = (width, height, self.checked, self.text)
+        if state == getattr(self, "_last_drawn_state", None):
+            return
+        self._last_drawn_state = state
+        self.delete("all")
         track = ACCENT_SOFT if self.checked else SECONDARY
         knob = ACCENT if self.checked else FAINT
         text_color = ACCENT if self.checked else MUTED
-        if Image is not None and ImageDraw is not None and ImageTk is not None:
+        if not hasattr(self, "_toggle_cache"):
+            self._toggle_cache: dict[tuple[bool, int, int], ImageTk.PhotoImage] = {}
+        cache_key = (self.checked, width, height)
+        if cache_key in self._toggle_cache:
+            self._image = self._toggle_cache[cache_key]
+            self.create_image(0, 0, anchor="nw", image=self._image)
+        elif Image is not None and ImageDraw is not None and ImageTk is not None:
             try:
                 scale = 3
                 image = Image.new("RGBA", (width * scale, height * scale), (0, 0, 0, 0))
@@ -1010,13 +1035,15 @@ class ToggleSwitch(tk.Canvas):
                 knob_top = 5 * scale
                 draw.ellipse((knob_left, knob_top, knob_left + knob_size, knob_top + knob_size), fill=self._rgba(knob, 255))
                 image = image.resize((width, height), Image.Resampling.LANCZOS)
-                self._image = ImageTk.PhotoImage(image)
+                self._image = ImageTk.PhotoImage(image, master=self)
+                if len(self._toggle_cache) < 16:
+                    self._toggle_cache[cache_key] = self._image
                 self.create_image(0, 0, anchor="nw", image=self._image)
             except Exception:
                 self.create_oval(5, 5, height - 5, height - 5, fill=knob, outline="")
         else:
             self.create_oval(5, 5, height - 5, height - 5, fill=knob, outline="")
-        text_x = 36 if self.checked else 58
+        text_x = 36 if self.checked else 56
         self.create_text(text_x, height // 2 - 1, text=self.text, fill=text_color, font=("Microsoft YaHei UI", 9, "bold"), anchor="center")
 
     def _rgba(self, color: str, alpha: int) -> tuple[int, int, int, int]:
@@ -1025,6 +1052,9 @@ class ToggleSwitch(tk.Canvas):
         except tk.TclError:
             red, green, blue = 65535, 65535, 65535
         return red // 256, green // 256, blue // 256, alpha
+
+
+ToggleSwitch = SwitchToggle
 
 
 class WatchStatusCard(tk.Frame):
@@ -1574,6 +1604,7 @@ class App(tk.Tk):
         self.status_label: ttk.Label | None = None
         self._compact_layout = False
         self._narrow_layout = False
+        self._responsive_debounce_job: str | None = None
 
         self._configure_style()
         self._build_ui()
@@ -1762,25 +1793,25 @@ class App(tk.Tk):
         self._build_monitor_workspace(work)
         self._refresh_auto_claim_button()
 
-        statusbar = tk.Frame(self, bg=HEADER_BG, height=48, highlightthickness=0, borderwidth=0)
+        statusbar = tk.Frame(self, bg=HEADER_BG, height=40, highlightthickness=0, borderwidth=0)
         self.statusbar = statusbar
         statusbar.grid(row=2, column=0, sticky="ew")
         statusbar.grid_propagate(False)
         statusbar.columnconfigure(1, weight=1)
+        tk.Frame(statusbar, bg=BORDER, height=1, highlightthickness=0, borderwidth=0).place(relx=0, rely=0, relwidth=1, anchor="nw")
         status_left = tk.Frame(statusbar, bg=HEADER_BG, highlightthickness=0, borderwidth=0)
-        status_left.grid(row=0, column=0, sticky="w", padx=28)
-        self._computer_icon(status_left, background=HEADER_BG).pack(side="left", padx=(0, 8))
-        tk.Label(status_left, text=f"本地模式 · 版本: v{__version__}", bg=HEADER_BG, fg=MUTED, font=("Microsoft YaHei UI", 9)).pack(side="left")
+        status_left.grid(row=0, column=0, sticky="w", padx=24)
+        tk.Label(status_left, text=f"版本: v{__version__}", bg=HEADER_BG, fg=MUTED, font=("Microsoft YaHei UI", 9)).pack(side="left")
 
         status_right = tk.Frame(statusbar, bg=HEADER_BG, highlightthickness=0, borderwidth=0)
-        status_right.grid(row=0, column=1, sticky="e", padx=28)
+        status_right.grid(row=0, column=1, sticky="e", padx=24)
         tk.Label(status_right, text="永久免费 · 赞助不影响功能", bg=HEADER_BG, fg="#a97412", font=("Microsoft YaHei UI", 9)).pack(side="left", padx=(0, 16))
         self._footer_link(status_right, "支持作者", self._show_sponsor_dialog, icon="sponsor", accent=True).pack(side="left", padx=(0, 14))
         self._footer_link(status_right, "开源地址", self._open_source_url, icon="source", accent=True).pack(side="left", padx=(0, 14))
         self._footer_link(status_right, "帮助", self._show_onboarding_guide, icon="help").pack(side="left", padx=(0, 14))
         self._footer_link(status_right, "关于", self._show_about_dialog, icon="about").pack(side="left")
         self.after_idle(self._refresh_room_placeholder)
-        self.bind("<Configure>", self._refresh_responsive_layout)
+        self.bind("<Configure>", self._on_window_configure)
         self.after_idle(self._refresh_responsive_layout)
 
     def _build_step_strip(self, parent: ttk.Frame) -> None:
@@ -1925,8 +1956,8 @@ class App(tk.Tk):
         capture_header.columnconfigure(0, weight=1)
         tk.Label(capture_header, text="凭据获取", bg=SURFACE, fg=TEXT, font=("Microsoft YaHei UI", 10, "bold")).grid(row=0, column=0, sticky="w")
         tk.Label(capture_header, text="推荐方式", bg=SURFACE, fg=ACCENT, font=("Microsoft YaHei UI", 8, "bold")).grid(row=0, column=1, sticky="e")
-        LabelButton(flow, "自动获取 Cookie", self._capture_cookie, fill=PRIMARY, foreground="#ffffff", active_fill=PRIMARY_ACTIVE, height=36, font=("Microsoft YaHei UI", 9, "bold"), radius=8, shadow=False).grid(row=1, column=0, sticky="ew", pady=(4, 0))
-        LabelButton(flow, "只打开登录页（手动）", self._open_cookie_login_page, fill=SECONDARY, foreground=TEXT, active_fill=SECONDARY_ACTIVE, height=30, font=("Microsoft YaHei UI", 8), radius=8, outline=BUTTON_OUTLINE).grid(row=2, column=0, sticky="ew", pady=(4, 0))
+        LabelButton(flow, "自动获取 Cookie", self._capture_cookie, fill=PRIMARY, foreground="#ffffff", active_fill=PRIMARY_ACTIVE, height=34, font=("Microsoft YaHei UI", 9, "bold"), radius=8, shadow=False).grid(row=1, column=0, sticky="ew", pady=(4, 0))
+        LabelButton(flow, "只打开登录页（手动）", self._open_cookie_login_page, fill=SECONDARY, foreground=TEXT, active_fill=SECONDARY_ACTIVE, height=32, font=("Microsoft YaHei UI", 9), radius=8, outline=BUTTON_OUTLINE).grid(row=2, column=0, sticky="ew", pady=(4, 0))
 
         self._soft_divider(flow).grid(row=3, column=0, sticky="ew", pady=(5, 5))
 
@@ -2265,7 +2296,7 @@ class App(tk.Tk):
                     for y in (8, 12, 16):
                         draw.rounded_rectangle((7 * scale, y * scale, 17 * scale, (y + 2) * scale), radius=scale, fill=blue)
                 image = image.resize((size, size), Image.Resampling.LANCZOS)
-                title_icon_image = ImageTk.PhotoImage(image)
+                title_icon_image = ImageTk.PhotoImage(image, master=canvas)
                 self._ui_images.append(title_icon_image)
                 canvas.create_image(0, 0, anchor="nw", image=title_icon_image)
                 return
@@ -2286,7 +2317,7 @@ class App(tk.Tk):
                     fill=self._rgba_from_widget(canvas, ACCENT, 255),
                 )
                 image = image.resize((7, 20), Image.Resampling.LANCZOS)
-                title_mark_image = ImageTk.PhotoImage(image)
+                title_mark_image = ImageTk.PhotoImage(image, master=canvas)
                 self._ui_images.append(title_mark_image)
                 canvas.create_image(0, 0, anchor="nw", image=title_mark_image)
                 return
@@ -2306,6 +2337,16 @@ class App(tk.Tk):
     def _draw_brand_logo(self, canvas: tk.Canvas) -> None:
         canvas.delete("all")
         display_size = max(24, int(float(canvas.cget("width"))))
+        ico_path = _resource_path("assets/app.ico")
+        if ico_path.exists() and Image is not None and ImageTk is not None:
+            try:
+                with Image.open(str(ico_path)) as ico_file:
+                    ico_img = ico_file.resize((display_size, display_size), Image.Resampling.LANCZOS)
+                    self._brand_logo_image = ImageTk.PhotoImage(ico_img, master=canvas)
+                    canvas.create_image(0, 0, anchor="nw", image=self._brand_logo_image)
+                    return
+            except Exception:
+                self._brand_logo_image = None
         if Image is not None and ImageDraw is not None and ImageTk is not None:
             try:
                 scale = 4
@@ -2337,7 +2378,7 @@ class App(tk.Tk):
                     fill=(96, 165, 250, 255),
                 )
                 image = image.resize((display_size, display_size), Image.Resampling.LANCZOS)
-                self._brand_logo_image = ImageTk.PhotoImage(image)
+                self._brand_logo_image = ImageTk.PhotoImage(image, master=canvas)
                 canvas.create_image(0, 0, anchor="nw", image=self._brand_logo_image)
                 return
             except Exception:
@@ -2382,43 +2423,18 @@ class App(tk.Tk):
 
     def _metric_icon(self, parent: tk.Misc, icon: str, *, background: str) -> tk.Canvas:
         canvas = tk.Canvas(parent, width=16, height=16, bg=background, highlightthickness=0, borderwidth=0)
-        if Image is not None and ImageDraw is not None and ImageTk is not None:
-            try:
-                scale = 4
-                image = Image.new("RGBA", (16 * scale, 16 * scale), (0, 0, 0, 0))
-                draw = ImageDraw.Draw(image)
-                color = self._rgba_from_widget(canvas, "#8fa0b7", 255)
-                accent = self._rgba_from_widget(canvas, ACCENT, 210)
-                if icon in {"start", "elapsed", "next"}:
-                    draw.ellipse((2 * scale, 2 * scale, 14 * scale, 14 * scale), outline=color, width=scale)
-                    draw.line((8 * scale, 8 * scale, 8 * scale, 5 * scale), fill=accent, width=scale)
-                    end = (10 * scale, 10 * scale) if icon != "next" else (11 * scale, 8 * scale)
-                    draw.line((8 * scale, 8 * scale, *end), fill=accent, width=scale)
-                    if icon == "start":
-                        draw.polygon(
-                            [(7 * scale, 5 * scale), (7 * scale, 11 * scale), (12 * scale, 8 * scale)],
-                            fill=accent,
-                        )
-                    elif icon == "next":
-                        draw.arc((3 * scale, 3 * scale, 13 * scale, 13 * scale), 300, 80, fill=accent, width=scale)
-                else:
-                    draw.arc((2 * scale, 8 * scale, 14 * scale, 20 * scale), 200, 340, fill=color, width=scale)
-                    draw.arc((5 * scale, 10 * scale, 11 * scale, 16 * scale), 205, 335, fill=accent, width=scale)
-                    draw.ellipse((7 * scale, 12 * scale, 9 * scale, 14 * scale), fill=accent)
-                image = image.resize((16, 16), Image.Resampling.LANCZOS)
-                metric_icon_image = ImageTk.PhotoImage(image)
-                self._ui_images.append(metric_icon_image)
-                canvas.create_image(0, 0, anchor="nw", image=metric_icon_image)
-                return canvas
-            except Exception:
-                pass
-        if icon == "network":
-            canvas.create_arc(2, 8, 14, 20, start=200, extent=140, outline=FAINT, width=1)
-            canvas.create_oval(7, 12, 9, 14, fill=ACCENT, outline="")
-        else:
-            canvas.create_oval(2, 2, 14, 14, outline=FAINT, width=1)
+        canvas.create_oval(1, 1, 15, 15, fill=ACCENT_SOFT, outline="")
+        if icon == "start":
+            canvas.create_polygon(6, 4, 6, 12, 12, 8, fill=ACCENT, outline="")
+        elif icon == "elapsed":
+            canvas.create_oval(3, 3, 13, 13, outline=ACCENT, width=1)
             canvas.create_line(8, 8, 8, 5, fill=ACCENT, width=1)
-            canvas.create_line(8, 8, 10, 10, fill=ACCENT, width=1)
+            canvas.create_line(8, 8, 11, 8, fill=ACCENT, width=1)
+        elif icon == "next":
+            canvas.create_arc(3, 3, 13, 13, start=45, extent=270, outline=ACCENT, width=1, style="arc")
+            canvas.create_polygon(10, 3, 13, 5, 11, 7, fill=ACCENT, outline="")
+        else:
+            canvas.create_oval(5, 5, 11, 11, fill=ACCENT, outline="")
         return canvas
 
     def _computer_icon(self, parent: tk.Misc, *, background: str) -> tk.Canvas:
@@ -2550,11 +2566,11 @@ class App(tk.Tk):
         controls = execution_panel.inner
         self.controls = controls
         controls.columnconfigure(0, weight=1, minsize=118)
-        controls.columnconfigure(1, weight=0, minsize=128)
+        controls.columnconfigure(1, weight=0, minsize=120)
         controls.columnconfigure(2, weight=0, minsize=88)
-        controls.columnconfigure(3, weight=1, minsize=216)
-        controls.rowconfigure(0, minsize=22)
-        controls.rowconfigure(1, minsize=40)
+        controls.columnconfigure(3, weight=0)
+        controls.rowconfigure(0, minsize=20)
+        controls.rowconfigure(1, minsize=34)
 
         intro = tk.Frame(controls, bg=SURFACE, highlightthickness=0, borderwidth=0)
         self.execution_intro = intro
@@ -2563,9 +2579,9 @@ class App(tk.Tk):
         tk.Label(intro, text="设置与操作", bg=SURFACE, fg=MUTED, font=("Microsoft YaHei UI", 8)).pack(anchor="w", pady=(3, 0))
 
         label_font = ("Microsoft YaHei UI", 8, "bold")
-        tk.Label(controls, text="观看线程", bg=SURFACE, fg=MUTED, font=label_font).grid(row=0, column=1, sticky="sw", padx=(0, 12), pady=(0, 4))
-        tk.Label(controls, text="自动领取", bg=SURFACE, fg=MUTED, font=label_font).grid(row=0, column=2, sticky="sw", padx=(0, 12), pady=(0, 4))
-        tk.Label(controls, text="操作", bg=SURFACE, fg=MUTED, font=label_font).grid(row=0, column=3, sticky="sw", padx=(0, 12), pady=(0, 4))
+        tk.Label(controls, text="观看线程", bg=SURFACE, fg=MUTED, font=label_font).grid(row=0, column=1, sticky="sw", padx=(0, 16), pady=(0, 4))
+        tk.Label(controls, text="自动领取", bg=SURFACE, fg=MUTED, font=label_font).grid(row=0, column=2, sticky="sw", padx=(0, 16), pady=(0, 4))
+        tk.Label(controls, text="操作", bg=SURFACE, fg=MUTED, font=label_font).grid(row=0, column=3, sticky="sw", padx=(0, 4), pady=(0, 4))
 
         NumberInput(
             controls,
@@ -2573,8 +2589,8 @@ class App(tk.Tk):
             minimum=1,
             maximum=MAX_WATCH_THREADS,
             background=SURFACE,
-            width=124,
-        ).grid(row=1, column=1, sticky="w", padx=(0, 12))
+            width=116,
+        ).grid(row=1, column=1, sticky="w", padx=(0, 16))
 
         self.auto_claim_button = ToggleSwitch(
             controls,
@@ -2582,13 +2598,13 @@ class App(tk.Tk):
             self._toggle_auto_claim,
             checked=bool(self.auto_claim_var.get()),
             background=SURFACE,
-            width=82,
-            height=28,
+            width=80,
+            height=26,
         )
-        self.auto_claim_button.grid(row=1, column=2, sticky="w", padx=(0, 12), pady=(4, 0))
+        self.auto_claim_button.grid(row=1, column=2, sticky="w", padx=(0, 16), pady=3)
 
         actions = tk.Frame(controls, bg=SURFACE, highlightthickness=0, borderwidth=0)
-        actions.grid(row=1, column=3, sticky="w", padx=(0, 12))
+        actions.grid(row=1, column=3, sticky="w")
         self.start_button = LabelButton(
             actions,
             "▶ 开始挂宝",
@@ -2596,13 +2612,13 @@ class App(tk.Tk):
             fill=PRIMARY,
             foreground="#ffffff",
             active_fill=PRIMARY_ACTIVE,
-            height=36,
-            width=104,
+            height=32,
+            width=96,
             font=("Microsoft YaHei UI", 9, "bold"),
             radius=8,
             shadow=False,
         )
-        self.start_button.pack(side="left", padx=(0, 7))
+        self.start_button.pack(side="left", padx=(0, 8))
         LabelButton(
             actions,
             "领取奖励",
@@ -2610,8 +2626,8 @@ class App(tk.Tk):
             fill=SURFACE,
             foreground=TEXT,
             active_fill=SECONDARY_ACTIVE,
-            height=36,
-            width=92,
+            height=32,
+            width=88,
             font=("Microsoft YaHei UI", 9, "bold"),
             radius=8,
             outline=BUTTON_OUTLINE,
@@ -2636,7 +2652,7 @@ class App(tk.Tk):
         top.columnconfigure(0, weight=1)
         top.rowconfigure(0, weight=1)
 
-        overview_panel = RoundedPanel(top, fill=APP_BG, background=APP_BG, radius=0, padding=(0, 0), min_height=176, outline="", shadow=False, auto_height=False)
+        overview_panel = RoundedPanel(top, fill=APP_BG, background=APP_BG, radius=0, padding=(0, 0), min_height=148, outline="", shadow=False, auto_height=False)
         self.overview_panel = overview_panel
         overview_panel.grid(row=0, column=0, sticky="nsew")
         overview = overview_panel.inner
@@ -2644,7 +2660,7 @@ class App(tk.Tk):
         overview.columnconfigure((0, 1, 2), weight=1, uniform="overview")
         overview.rowconfigure(0, weight=1)
 
-        progress_cell = RoundedPanel(overview, fill=SURFACE, background=APP_BG, radius=12, padding=(14, 14), min_height=176, outline=BORDER, shadow=True, auto_height=False)
+        progress_cell = RoundedPanel(overview, fill=SURFACE, background=APP_BG, radius=12, padding=(14, 12), min_height=148, outline=BORDER, shadow=True, auto_height=False)
         self.progress_cell = progress_cell
         progress_cell.grid(row=0, column=0, sticky="nsew", padx=(0, 5))
         progress_pane = progress_cell.inner
@@ -2652,27 +2668,27 @@ class App(tk.Tk):
         self._section_title(progress_pane, "观看进度", "progress", background=SURFACE).grid(row=0, column=0, sticky="w")
         progress_body = tk.Frame(progress_pane, bg=SURFACE, highlightthickness=0, borderwidth=0)
         self.progress_body = progress_body
-        progress_body.grid(row=1, column=0, sticky="nsew", pady=(16, 0))
+        progress_body.grid(row=1, column=0, sticky="nsew", pady=(8, 0))
         progress_body.columnconfigure(1, weight=1)
-        self.progress_ring = ProgressRing(progress_body, text="待启动", caption="", background=SURFACE, size=72)
-        self.progress_ring.grid(row=0, column=0, rowspan=2, sticky="w", padx=(0, 8))
+        self.progress_ring = ProgressRing(progress_body, text="待启动", caption="", background=SURFACE, size=80)
+        self.progress_ring.grid(row=0, column=0, rowspan=2, sticky="w", padx=(0, 10))
         self.progress_title_label = tk.Label(
             progress_body,
             textvariable=self.progress_title_var,
             bg=SURFACE,
             fg=TEXT,
             font=("Microsoft YaHei UI", 12, "bold"),
-            wraplength=128,
+            wraplength=136,
             justify="left",
         )
-        self.progress_title_label.grid(row=0, column=1, sticky="sw", pady=(3, 4))
-        self.progress_detail_label = tk.Label(progress_body, textvariable=self.progress_detail_var, bg=SURFACE, fg=MUTED, font=("Microsoft YaHei UI", 8), wraplength=128, justify="left")
+        self.progress_title_label.grid(row=0, column=1, sticky="sw", pady=(2, 2))
+        self.progress_detail_label = tk.Label(progress_body, textvariable=self.progress_detail_var, bg=SURFACE, fg=MUTED, font=("Microsoft YaHei UI", 8), wraplength=136, justify="left")
         self.progress_detail_label.grid(row=1, column=1, sticky="nw")
         self.progress_text = tk.Text(progress_pane, height=1, wrap="word", state="disabled", borderwidth=0, relief="flat", bg=SURFACE, fg=SURFACE, insertbackground=SURFACE, highlightthickness=0, font=("Microsoft YaHei UI", 1))
         self.progress_text.grid(row=2, column=0, sticky="ew")
         self._progress_log("就绪，点击“开始挂宝”启动后台任务检查。")
 
-        status_cell = RoundedPanel(overview, fill=SURFACE, background=APP_BG, radius=12, padding=(14, 14), min_height=176, outline=BORDER, shadow=True, auto_height=False)
+        status_cell = RoundedPanel(overview, fill=SURFACE, background=APP_BG, radius=12, padding=(14, 12), min_height=148, outline=BORDER, shadow=True, auto_height=False)
         self.status_cell = status_cell
         status_cell.grid(row=0, column=1, sticky="nsew", padx=(5, 5))
         status_pane = status_cell.inner
@@ -2680,8 +2696,9 @@ class App(tk.Tk):
         status_pane.columnconfigure(1, weight=0)
         self._section_title(status_pane, "运行状态", "status", background=SURFACE).grid(row=0, column=0, sticky="w")
         status_grid = tk.Frame(status_pane, bg=SURFACE, highlightthickness=0, borderwidth=0)
-        status_grid.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(10, 0))
+        status_grid.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(6, 0))
         status_grid.columnconfigure(0, weight=1)
+        status_grid.columnconfigure(1, weight=0)
         self.status_metric_rows: list[tk.Frame] = []
         self.status_metric_labels: list[tk.Label] = []
         for index, (icon, label, variable) in enumerate((
@@ -2691,7 +2708,7 @@ class App(tk.Tk):
             ("network", "网络状态", self.backend_network_var),
         )):
             metric_row = tk.Frame(status_grid, bg=SURFACE, highlightthickness=0, borderwidth=0)
-            metric_row.grid(row=index, column=0, sticky="ew", pady=3)
+            metric_row.grid(row=index, column=0, sticky="ew", pady=2)
             metric_row.columnconfigure(1, weight=1, minsize=72)
             metric_row.columnconfigure(2, weight=0)
             self._metric_icon(metric_row, icon, background=SURFACE).grid(row=0, column=0, sticky="w", padx=(0, 8))
@@ -2709,8 +2726,8 @@ class App(tk.Tk):
                 metric_row,
                 textvariable=variable,
                 bg=SURFACE,
-                fg=MUTED,
-                font=("Microsoft YaHei UI", 8, "bold"),
+                fg=TEXT,
+                font=("Microsoft YaHei UI", 9, "bold"),
                 anchor="e",
                 justify="right",
             ).grid(row=0, column=2, sticky="e", padx=(8, 0))
@@ -2731,15 +2748,18 @@ class App(tk.Tk):
             outline=BUTTON_OUTLINE,
         ).grid(row=0, column=1, sticky="e")
 
-        reward_cell = RoundedPanel(overview, fill=SURFACE, background=APP_BG, radius=12, padding=(14, 14), min_height=176, outline=BORDER, shadow=True, auto_height=False)
+        reward_cell = RoundedPanel(overview, fill=SURFACE, background=APP_BG, radius=12, padding=(14, 12), min_height=148, outline=BORDER, shadow=True, auto_height=False)
         self.reward_cell = reward_cell
         reward_cell.grid(row=0, column=2, sticky="nsew", padx=(5, 0))
         reward = reward_cell.inner
         reward.columnconfigure(0, weight=1)
         self._section_title(reward, "领取结果", "reward", background=SURFACE).grid(row=0, column=0, sticky="w")
-        tk.Label(reward, textvariable=self.reward_title_var, bg=SURFACE, fg=TEXT, font=("Microsoft YaHei UI", 15, "bold")).grid(row=1, column=0, sticky="ew", pady=(26, 8))
-        self.reward_detail_label = tk.Label(reward, textvariable=self.reward_detail_var, bg=SURFACE, fg=MUTED, font=("Microsoft YaHei UI", 9), wraplength=180, justify="center")
-        self.reward_detail_label.grid(row=2, column=0, sticky="ew")
+        reward_body = tk.Frame(reward, bg=SURFACE, highlightthickness=0, borderwidth=0)
+        reward_body.grid(row=1, column=0, sticky="nsew", pady=(16, 0))
+        reward_body.columnconfigure(0, weight=1)
+        tk.Label(reward_body, textvariable=self.reward_title_var, bg=SURFACE, fg=TEXT, font=("Microsoft YaHei UI", 13, "bold")).grid(row=0, column=0, sticky="ew")
+        self.reward_detail_label = tk.Label(reward_body, textvariable=self.reward_detail_var, bg=SURFACE, fg=MUTED, font=("Microsoft YaHei UI", 9), wraplength=180, justify="center")
+        self.reward_detail_label.grid(row=1, column=0, sticky="ew", pady=(4, 0))
 
         log_panel = RoundedPanel(monitor, fill=SURFACE, background=APP_BG, radius=12, padding=(16, 14), min_height=392, outline=BORDER, shadow=True, auto_height=False)
         self.log_panel = log_panel
@@ -2759,37 +2779,54 @@ class App(tk.Tk):
         tools = tk.Frame(log_head, bg=SURFACE, highlightthickness=0, borderwidth=0)
         self.log_tools = tools
         tools.grid(row=0, column=1, sticky="e")
+
+        # Segmented pill bar for log views
+        seg_bar = RoundedPanel(
+            tools,
+            fill=SOFT_SURFACE,
+            background=SURFACE,
+            radius=6,
+            padding=(2, 2),
+            min_height=28,
+            outline=BORDER,
+            shadow=False,
+            auto_height=False,
+            auto_width=True,
+        )
+        seg_bar.pack(side="left", padx=(0, 14))
+        self.log_seg_bar = seg_bar
+        self.log_view_buttons: dict[str, LabelButton] = {}
+        for key, label in (("task", "任务日志"), ("room", "房间日志"), ("all", "全部日志")):
+            selected = key == self.log_view_var.get()
+            button = LabelButton(
+                seg_bar.inner,
+                label,
+                lambda _key=key: self._select_log_view(_key),
+                fill="#ffffff" if selected else SOFT_SURFACE,
+                foreground=PRIMARY if selected else MUTED,
+                active_fill="#ffffff" if selected else SECONDARY_ACTIVE,
+                height=24,
+                width=66,
+                font=("Microsoft YaHei UI", 8, "bold" if selected else "normal"),
+                radius=4,
+                outline=BORDER if selected else "",
+            )
+            button.pack(side="left", padx=1)
+            self.log_view_buttons[key] = button
+
         self.auto_scroll_button = ToggleSwitch(
             tools,
             "自动滚动",
             self._toggle_auto_scroll,
             checked=bool(self.auto_scroll_var.get()),
             background=SURFACE,
-            width=100,
-            height=28,
+            width=80,
+            height=26,
         )
         self.auto_scroll_button.pack(side="left", padx=(0, 10))
-        self.log_view_buttons: dict[str, LabelButton] = {}
-        for key, label in (("task", "任务日志"), ("room", "房间日志"), ("all", "全部日志")):
-            selected = key == self.log_view_var.get()
-            button = LabelButton(
-                tools,
-                label,
-                lambda _key=key: self._select_log_view(_key),
-                fill=PRIMARY if selected else SECONDARY,
-                foreground="#ffffff" if selected else TEXT,
-                active_fill=PRIMARY_ACTIVE if selected else SECONDARY_ACTIVE,
-                height=30,
-                width=76,
-                font=("Microsoft YaHei UI", 8, "bold" if selected else "normal"),
-                radius=8,
-                outline="" if selected else BUTTON_OUTLINE,
-            )
-            button.pack(side="left", padx=(0, 6))
-            self.log_view_buttons[key] = button
-        self.clear_log_button = LabelButton(tools, "清空日志", self._clear_log, fill=SECONDARY, foreground=MUTED, active_fill=SECONDARY_ACTIVE, height=30, width=76, font=("Microsoft YaHei UI", 8), radius=8, outline=BUTTON_OUTLINE)
+        self.clear_log_button = LabelButton(tools, "清空日志", self._clear_log, fill=SURFACE, foreground=MUTED, active_fill=SECONDARY_ACTIVE, height=26, width=68, font=("Microsoft YaHei UI", 8), radius=6, outline=BUTTON_OUTLINE)
         self.clear_log_button.pack(side="left", padx=(0, 6))
-        self.copy_log_button = LabelButton(tools, "复制日志", self._copy_log, fill=SECONDARY, foreground=MUTED, active_fill=SECONDARY_ACTIVE, height=30, width=76, font=("Microsoft YaHei UI", 8), radius=8, outline=BUTTON_OUTLINE)
+        self.copy_log_button = LabelButton(tools, "复制日志", self._copy_log, fill=SURFACE, foreground=MUTED, active_fill=SECONDARY_ACTIVE, height=26, width=68, font=("Microsoft YaHei UI", 8), radius=6, outline=BUTTON_OUTLINE)
         self.copy_log_button.pack(side="left")
 
         log_wrap = RoundedPanel(log_pane, fill=FIELD_BG, background=SURFACE, radius=8, padding=(4, 4), min_height=312, outline=BORDER, shadow=False, auto_height=False)
@@ -3274,6 +3311,16 @@ class App(tk.Tk):
             self.clear_log_button.pack_configure(padx=(0, 10))
             self.copy_log_button.configure(width=88)
 
+    def _on_window_configure(self, event: tk.Event) -> None:
+        if event.widget is not self:
+            return
+        if getattr(self, "_responsive_debounce_job", None) is not None:
+            try:
+                self.after_cancel(self._responsive_debounce_job)
+            except Exception:
+                pass
+        self._responsive_debounce_job = self.after(50, lambda: self._refresh_responsive_layout())
+
     def _refresh_responsive_layout(self, event: tk.Event | None = None) -> None:
         if event is not None and event.widget is not self:
             return
@@ -3297,33 +3344,33 @@ class App(tk.Tk):
         self._compact_layout = compact
         if compact:
             self._apply_layout_sizes(
-                commandbar=68,
-                statusbar=42,
-                credential=530,
-                cookie=78,
+                commandbar=64,
+                statusbar=40,
+                credential=520,
+                cookie=76,
                 cookie_lines=2,
-                overview=192,
-                monitor_top=202,
-                log_panel=360,
-                log_wrap=280,
-                log_lines=12,
+                overview=148,
+                monitor_top=154,
+                log_panel=400,
+                log_wrap=320,
+                log_lines=14,
                 side_pad=(14, 6),
                 work_pad=(0, 14),
             )
         else:
             self._apply_layout_sizes(
-                commandbar=72,
-                statusbar=46,
-                credential=550,
-                cookie=92,
+                commandbar=66,
+                statusbar=40,
+                credential=530,
+                cookie=84,
                 cookie_lines=3,
-                overview=198,
-                monitor_top=208,
-                log_panel=392,
-                log_wrap=312,
-                log_lines=14,
-                side_pad=(18, 8),
-                work_pad=(0, 18),
+                overview=154,
+                monitor_top=160,
+                log_panel=430,
+                log_wrap=350,
+                log_lines=16,
+                side_pad=(16, 8),
+                work_pad=(0, 16),
             )
 
     def _apply_layout_sizes(
@@ -3369,9 +3416,9 @@ class App(tk.Tk):
             side = self.body.grid_slaves(row=0, column=0)
             work = self.body.grid_slaves(row=0, column=1)
             if side:
-                side[0].grid_configure(padx=(side_pad[0], side_pad[1]), pady=(0, 8 if self._compact_layout else 14))
+                side[0].grid_configure(padx=(side_pad[0], side_pad[1]), pady=(8, 10 if self._compact_layout else 12))
             if work:
-                work[0].grid_configure(padx=(work_pad[0], work_pad[1]), pady=(0, 8 if self._compact_layout else 14))
+                work[0].grid_configure(padx=(work_pad[0], work_pad[1]), pady=(8, 10 if self._compact_layout else 12))
         if hasattr(self, "monitor"):
             self.monitor.rowconfigure(1, minsize=monitor_top)
 
@@ -4247,7 +4294,7 @@ class App(tk.Tk):
             image.thumbnail((220, 220), Image.Resampling.LANCZOS)
             canvas = Image.new("RGB", (232, 232), "#ffffff")
             canvas.paste(image, ((232 - image.width) // 2, (232 - image.height) // 2))
-            self._sponsor_qr_image = ImageTk.PhotoImage(canvas)
+            self._sponsor_qr_image = ImageTk.PhotoImage(canvas, master=self)
             self._sponsor_qr_label.configure(image=self._sponsor_qr_image, text="", width=232, height=232)
         except Exception:
             self._finish_sponsor_error(generation, "二维码图片无法显示，请重新生成")
@@ -5174,11 +5221,13 @@ class App(tk.Tk):
         self.log_view_var.set(view)
         for key, button in getattr(self, "log_view_buttons", {}).items():
             selected = key == view
+            button.outline = BORDER if selected else ""
+            button.font = ("Microsoft YaHei UI", 8, "bold" if selected else "normal")
             button.set_appearance(
                 text=button.text,
-                fill=ACCENT if selected else SECONDARY,
-                foreground="#ffffff" if selected else MUTED,
-                active_fill=ACCENT_ACTIVE if selected else SECONDARY_ACTIVE,
+                fill="#ffffff" if selected else SOFT_SURFACE,
+                foreground=PRIMARY if selected else MUTED,
+                active_fill="#ffffff" if selected else SECONDARY_ACTIVE,
             )
         self._render_log_text()
 
