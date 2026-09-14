@@ -2831,6 +2831,7 @@ class App(tk.Tk):
 
         reward_cell = RoundedPanel(overview, fill=SURFACE, background=APP_BG, radius=12, padding=(14, 12), min_height=164, outline=BORDER, shadow=True, auto_height=False)
         self.reward_cell = reward_cell
+        self._overview_cells = (self.progress_cell, self.status_cell, self.reward_cell)
         reward_cell.grid(row=0, column=2, sticky="nsew", padx=(5, 0))
         reward = reward_cell.inner
         reward.columnconfigure(0, weight=1)
@@ -3430,8 +3431,8 @@ class App(tk.Tk):
                 credential=520,
                 cookie=76,
                 cookie_lines=2,
-                overview=148,
-                monitor_top=154,
+                overview=164,
+                monitor_top=170,
                 log_panel=400,
                 log_wrap=320,
                 log_lines=14,
@@ -3445,8 +3446,8 @@ class App(tk.Tk):
                 credential=530,
                 cookie=84,
                 cookie_lines=3,
-                overview=154,
-                monitor_top=160,
+                overview=166,
+                monitor_top=172,
                 log_panel=430,
                 log_wrap=350,
                 log_lines=16,
@@ -3485,6 +3486,9 @@ class App(tk.Tk):
         if hasattr(self, "overview_panel"):
             self.overview_panel.min_height = overview
             self.overview_panel.configure(height=overview)
+            for _cell in getattr(self, "_overview_cells", ()):
+                _cell.min_height = overview
+                _cell.configure(height=overview)
         if hasattr(self, "log_panel"):
             self.log_panel.min_height = log_panel
             self.log_panel.configure(height=log_panel)
