@@ -714,9 +714,29 @@ class AppDialog(tk.Toplevel):
         self.bind("<ButtonPress-1>", self._activate_from_pointer, add="+")
         self.protocol("WM_DELETE_WINDOW", self.request_close)
         self.geometry(f"{width}x{height}")
+        
         # after_idle 会排到主界面的大量首帧绘制之后，导致窗口明明
         # 已创建却隐藏数秒。此处只使用已知尺寸计算位置并立即显示。
         self._show_centered()
+
+    def _apply_rounded_shape(self) -> None:
+        if sys.platform != "win32":
+            return
+        try:
+            w = max(1, self._dialog_width)
+            h = max(1, self._dialog_height)
+            if getattr(self, "_last_rgn_size", None) == (w, h):
+                return
+            self._last_rgn_size = (w, h)
+            hwnd = self.winfo_id()
+            user32 = ctypes.windll.user32
+            gdi32 = ctypes.windll.gdi32
+            parent_hwnd = user32.GetParent(hwnd)
+            target_hwnd = parent_hwnd if parent_hwnd else hwnd
+            rgn = gdi32.CreateRoundRectRgn(0, 0, w + 1, h + 1, 20, 20)
+            user32.SetWindowRgn(target_hwnd, rgn, True)
+        except Exception:
+            pass
 
     def _show_centered(self) -> None:
         if not self.winfo_exists():
@@ -737,6 +757,7 @@ class AppDialog(tk.Toplevel):
         # 负数或大于主屏宽度；截断后反而会把弹窗甩到其他屏幕边缘。
         self.geometry(f"{self._dialog_width}x{self._dialog_height}{x:+d}{y:+d}")
         self.bring_to_front()
+        self._apply_rounded_shape()
         if self._modal:
             try:
                 self.grab_set()
@@ -913,7 +934,7 @@ class ProgressRing(tk.Canvas):
         return red // 256, green // 256, blue // 256, alpha
 
 
-class NumberInput(tk.Frame):
+class NumberInput(tk.Canvas):
     def __init__(
         self,
         parent: tk.Misc,
@@ -929,16 +950,25 @@ class NumberInput(tk.Frame):
         self.variable = variable
         self.minimum = minimum
         self.maximum = maximum
+        self.background = background
+        self.radius = 8
         self.pack_propagate(False)
         self.grid_propagate(False)
 
-        panel = RoundedPanel(self, fill=SOFT_SURFACE, background=background, radius=8, padding=(2, 2), min_height=32, outline=BORDER, shadow=False, auto_height=False)
-        panel.pack(fill="both", expand=True)
-        panel.inner.columnconfigure(1, weight=1)
-
-        PillButton(panel.inner, "−", lambda: self._set_value(self._current_value() - 1), fill=SOFT_SURFACE, foreground=MUTED, active_fill=SECONDARY_ACTIVE, height=26, width=28, font=("Microsoft YaHei UI", 11, "bold")).grid(row=0, column=0, sticky="nsw")
+        self.minus_button = LabelButton(
+            self,
+            "−",
+            lambda: self._set_value(self._current_value() - 1),
+            fill=SOFT_SURFACE,
+            foreground=MUTED,
+            active_fill=SECONDARY_ACTIVE,
+            height=26,
+            width=28,
+            font=("Microsoft YaHei UI", 11, "bold"),
+            radius=6,
+        )
         self.entry = tk.Entry(
-            panel.inner,
+            self,
             textvariable=self.variable,
             justify="center",
             borderwidth=0,
@@ -949,11 +979,45 @@ class NumberInput(tk.Frame):
             font=("Microsoft YaHei UI", 10, "bold"),
             width=3,
         )
-        self.entry.grid(row=0, column=1, sticky="nsew", padx=2)
-        PillButton(panel.inner, "+", lambda: self._set_value(self._current_value() + 1), fill=SOFT_SURFACE, foreground=MUTED, active_fill=SECONDARY_ACTIVE, height=26, width=28, font=("Microsoft YaHei UI", 11, "bold")).grid(row=0, column=2, sticky="nse")
+        self.plus_button = LabelButton(
+            self,
+            "+",
+            lambda: self._set_value(self._current_value() + 1),
+            fill=SOFT_SURFACE,
+            foreground=MUTED,
+            active_fill=SECONDARY_ACTIVE,
+            height=26,
+            width=28,
+            font=("Microsoft YaHei UI", 11, "bold"),
+            radius=6,
+        )
+
+        self.create_window(3, 3, anchor="nw", window=self.minus_button)
+        self.create_window(width // 2, 16, anchor="center", window=self.entry)
+        self.create_window(width - 3, 3, anchor="ne", window=self.plus_button)
 
         self.entry.bind("<FocusOut>", lambda _event: self._commit())
         self.entry.bind("<Return>", lambda _event: self._commit())
+        self.bind("<Configure>", lambda _event: self._redraw())
+        self._redraw()
+
+    def _redraw(self) -> None:
+        width = max(1, self.winfo_width())
+        height = max(32, self.winfo_height())
+        state = (width, height, self.background)
+        if state == getattr(self, "_last_drawn_state", None):
+            return
+        self._last_drawn_state = state
+        self.delete("bg")
+        r = self.radius
+        points = [
+            r, 1, width - r, 1, width - 1, 1, width - 1, r,
+            width - 1, height - r, width - 1, height - 1, width - r, height - 1,
+            r, height - 1, 1, height - 1, 1, height - r,
+            1, r, 1, 1,
+        ]
+        self.create_polygon(points, smooth=True, splinesteps=18, fill=SOFT_SURFACE, outline=BORDER, width=1, tags="bg")
+        self.tag_lower("bg")
 
     def _current_value(self) -> int:
         try:
@@ -976,7 +1040,7 @@ class SwitchToggle(tk.Canvas):
         command: Callable[[], None],
         *,
         checked: bool = False,
-        background: str = HEADER_BG,
+        background: str = SURFACE,
         width: int = 82,
         height: int = 28,
     ) -> None:
@@ -986,64 +1050,81 @@ class SwitchToggle(tk.Canvas):
         self.checked = checked
         self.width = width
         self.height = height
-        self._image: object | None = None
+        self.background = background
+        self._anim_pos: float = 1.0 if checked else 0.0
+        self._anim_target: float = self._anim_pos
+        self._anim_timer: str | None = None
         self.bind("<Button-1>", lambda _event: self.command())
         self.bind("<Configure>", lambda _event: self._draw())
         self._draw()
+
+    def destroy(self) -> None:
+        if self._anim_timer is not None:
+            try:
+                self.after_cancel(self._anim_timer)
+            except tk.TclError:
+                pass
+            self._anim_timer = None
+        super().destroy()
 
     def set_checked(self, checked: bool, text: str | None = None) -> None:
         self.checked = checked
         if text is not None:
             self.text = text
-        self._draw()
+        self._anim_target = 1.0 if checked else 0.0
+        self._start_anim()
 
     def set_appearance(self, *, text: str, fill: str, foreground: str = "#ffffff", active_fill: str | None = None) -> None:
         del fill, foreground, active_fill
         self.set_checked("开启" in text, text)
 
+    def _start_anim(self) -> None:
+        if self._anim_timer is not None:
+            try:
+                self.after_cancel(self._anim_timer)
+            except tk.TclError:
+                pass
+            self._anim_timer = None
+        self._step_anim()
+
+    def _step_anim(self) -> None:
+        diff = self._anim_target - self._anim_pos
+        if abs(diff) < 0.04:
+            self._anim_pos = self._anim_target
+            self._anim_timer = None
+            self._draw()
+            return
+        self._anim_pos += diff * 0.4
+        self._draw()
+        self._anim_timer = self.after(16, self._step_anim)
+
     def _draw(self) -> None:
         width = max(self.width, self.winfo_width())
         height = max(self.height, self.winfo_height())
-        state = (width, height, self.checked, self.text)
+        state = (width, height, round(self._anim_pos, 2), self.text)
         if state == getattr(self, "_last_drawn_state", None):
             return
         self._last_drawn_state = state
         self.delete("all")
-        track = ACCENT_SOFT if self.checked else SECONDARY
-        knob = ACCENT if self.checked else FAINT
-        text_color = ACCENT if self.checked else MUTED
-        if not hasattr(self, "_toggle_cache"):
-            self._toggle_cache: dict[tuple[bool, int, int], ImageTk.PhotoImage] = {}
-        cache_key = (self.checked, width, height)
-        if cache_key in self._toggle_cache:
-            self._image = self._toggle_cache[cache_key]
-            self.create_image(0, 0, anchor="nw", image=self._image)
-        elif Image is not None and ImageDraw is not None and ImageTk is not None:
-            try:
-                scale = 3
-                image = Image.new("RGBA", (width * scale, height * scale), (0, 0, 0, 0))
-                draw = ImageDraw.Draw(image)
-                draw.rounded_rectangle(
-                    (0, 0, (width - 1) * scale, (height - 1) * scale),
-                    radius=(height // 2) * scale,
-                    fill=self._rgba(track, 255),
-                    outline=self._rgba(ACCENT_BORDER if self.checked else BORDER, 255),
-                    width=scale,
-                )
-                knob_size = (height - 10) * scale
-                knob_left = (width - height + 5) * scale if self.checked else 5 * scale
-                knob_top = 5 * scale
-                draw.ellipse((knob_left, knob_top, knob_left + knob_size, knob_top + knob_size), fill=self._rgba(knob, 255))
-                image = image.resize((width, height), Image.Resampling.LANCZOS)
-                self._image = ImageTk.PhotoImage(image, master=self)
-                if len(self._toggle_cache) < 16:
-                    self._toggle_cache[cache_key] = self._image
-                self.create_image(0, 0, anchor="nw", image=self._image)
-            except Exception:
-                self.create_oval(5, 5, height - 5, height - 5, fill=knob, outline="")
-        else:
-            self.create_oval(5, 5, height - 5, height - 5, fill=knob, outline="")
-        text_x = 36 if self.checked else 56
+        is_active = self._anim_pos > 0.5
+        track = ACCENT_SOFT if is_active else SECONDARY
+        border_col = ACCENT_BORDER if is_active else BORDER
+        knob = ACCENT if is_active else FAINT
+        text_color = ACCENT if is_active else MUTED
+        r = height // 2
+        points = [
+            r, 1, width - r, 1, width - 1, 1, width - 1, r,
+            width - 1, height - r, width - 1, height - 1, width - r, height - 1,
+            r, height - 1, 1, height - 1, 1, height - r,
+            1, r, 1, 1,
+        ]
+        self.create_polygon(points, smooth=True, splinesteps=18, fill=track, outline=border_col, width=1)
+        knob_size = height - 8
+        min_left = 4
+        max_left = width - knob_size - 4
+        knob_left = min_left + (max_left - min_left) * self._anim_pos
+        self.create_oval(knob_left, 4, knob_left + knob_size, 4 + knob_size, fill=knob, outline="")
+        text_x = 36 if is_active else (width - 26)
         self.create_text(text_x, height // 2 - 1, text=self.text, fill=text_color, font=("Microsoft YaHei UI", 9, "bold"), anchor="center")
 
     def _rgba(self, color: str, alpha: int) -> tuple[int, int, int, int]:
@@ -1341,7 +1422,7 @@ def build_about_dialog(parent: tk.Misc) -> tk.Toplevel:
 
     btn_row = tk.Frame(container, bg=APP_BG, highlightthickness=0, borderwidth=0)
     btn_row.grid(row=2, column=0, sticky="e")
-    PillButton(btn_row, "确定", top.request_close, fill=PRIMARY, active_fill=PRIMARY_ACTIVE, height=32, width=88).pack()
+    LabelButton(btn_row, "确定", top.request_close, fill=PRIMARY, foreground="#ffffff", active_fill=PRIMARY_ACTIVE, height=32, width=88, radius=8, font=("Microsoft YaHei UI", 9, "bold")).pack()
     return top
 
 
@@ -2652,7 +2733,7 @@ class App(tk.Tk):
         top.columnconfigure(0, weight=1)
         top.rowconfigure(0, weight=1)
 
-        overview_panel = RoundedPanel(top, fill=APP_BG, background=APP_BG, radius=0, padding=(0, 0), min_height=148, outline="", shadow=False, auto_height=False)
+        overview_panel = RoundedPanel(top, fill=APP_BG, background=APP_BG, radius=0, padding=(0, 0), min_height=164, outline="", shadow=False, auto_height=False)
         self.overview_panel = overview_panel
         overview_panel.grid(row=0, column=0, sticky="nsew")
         overview = overview_panel.inner
@@ -2660,7 +2741,7 @@ class App(tk.Tk):
         overview.columnconfigure((0, 1, 2), weight=1, uniform="overview")
         overview.rowconfigure(0, weight=1)
 
-        progress_cell = RoundedPanel(overview, fill=SURFACE, background=APP_BG, radius=12, padding=(14, 12), min_height=148, outline=BORDER, shadow=True, auto_height=False)
+        progress_cell = RoundedPanel(overview, fill=SURFACE, background=APP_BG, radius=12, padding=(14, 12), min_height=164, outline=BORDER, shadow=True, auto_height=False)
         self.progress_cell = progress_cell
         progress_cell.grid(row=0, column=0, sticky="nsew", padx=(0, 5))
         progress_pane = progress_cell.inner
@@ -2688,7 +2769,7 @@ class App(tk.Tk):
         self.progress_text.grid(row=2, column=0, sticky="ew")
         self._progress_log("就绪，点击“开始挂宝”启动后台任务检查。")
 
-        status_cell = RoundedPanel(overview, fill=SURFACE, background=APP_BG, radius=12, padding=(14, 12), min_height=148, outline=BORDER, shadow=True, auto_height=False)
+        status_cell = RoundedPanel(overview, fill=SURFACE, background=APP_BG, radius=12, padding=(14, 10), min_height=164, outline=BORDER, shadow=True, auto_height=False)
         self.status_cell = status_cell
         status_cell.grid(row=0, column=1, sticky="nsew", padx=(5, 5))
         status_pane = status_cell.inner
@@ -2696,7 +2777,7 @@ class App(tk.Tk):
         status_pane.columnconfigure(1, weight=0)
         self._section_title(status_pane, "运行状态", "status", background=SURFACE).grid(row=0, column=0, sticky="w")
         status_grid = tk.Frame(status_pane, bg=SURFACE, highlightthickness=0, borderwidth=0)
-        status_grid.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(6, 0))
+        status_grid.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(4, 0))
         status_grid.columnconfigure(0, weight=1)
         status_grid.columnconfigure(1, weight=0)
         self.status_metric_rows: list[tk.Frame] = []
@@ -2708,7 +2789,7 @@ class App(tk.Tk):
             ("network", "网络状态", self.backend_network_var),
         )):
             metric_row = tk.Frame(status_grid, bg=SURFACE, highlightthickness=0, borderwidth=0)
-            metric_row.grid(row=index, column=0, sticky="ew", pady=2)
+            metric_row.grid(row=index, column=0, sticky="ew", pady=1)
             metric_row.columnconfigure(1, weight=1, minsize=72)
             metric_row.columnconfigure(2, weight=0)
             self._metric_icon(metric_row, icon, background=SURFACE).grid(row=0, column=0, sticky="w", padx=(0, 8))
@@ -2748,7 +2829,7 @@ class App(tk.Tk):
             outline=BUTTON_OUTLINE,
         ).grid(row=0, column=1, sticky="e")
 
-        reward_cell = RoundedPanel(overview, fill=SURFACE, background=APP_BG, radius=12, padding=(14, 12), min_height=148, outline=BORDER, shadow=True, auto_height=False)
+        reward_cell = RoundedPanel(overview, fill=SURFACE, background=APP_BG, radius=12, padding=(14, 12), min_height=164, outline=BORDER, shadow=True, auto_height=False)
         self.reward_cell = reward_cell
         reward_cell.grid(row=0, column=2, sticky="nsew", padx=(5, 0))
         reward = reward_cell.inner
@@ -2780,15 +2861,15 @@ class App(tk.Tk):
         self.log_tools = tools
         tools.grid(row=0, column=1, sticky="e")
 
-        # Segmented pill bar for log views
+        # Single-layer modern segmented control for log views
         seg_bar = RoundedPanel(
             tools,
             fill=SOFT_SURFACE,
             background=SURFACE,
-            radius=6,
+            radius=14,
             padding=(2, 2),
-            min_height=28,
-            outline=BORDER,
+            min_height=30,
+            outline="",
             shadow=False,
             auto_height=False,
             auto_width=True,
@@ -2805,11 +2886,11 @@ class App(tk.Tk):
                 fill="#ffffff" if selected else SOFT_SURFACE,
                 foreground=PRIMARY if selected else MUTED,
                 active_fill="#ffffff" if selected else SECONDARY_ACTIVE,
-                height=24,
-                width=66,
+                height=26,
+                width=68,
                 font=("Microsoft YaHei UI", 8, "bold" if selected else "normal"),
-                radius=4,
-                outline=BORDER if selected else "",
+                radius=12,
+                outline="",
             )
             button.pack(side="left", padx=1)
             self.log_view_buttons[key] = button
@@ -5221,7 +5302,7 @@ class App(tk.Tk):
         self.log_view_var.set(view)
         for key, button in getattr(self, "log_view_buttons", {}).items():
             selected = key == view
-            button.outline = BORDER if selected else ""
+            button.outline = ""
             button.font = ("Microsoft YaHei UI", 8, "bold" if selected else "normal")
             button.set_appearance(
                 text=button.text,
