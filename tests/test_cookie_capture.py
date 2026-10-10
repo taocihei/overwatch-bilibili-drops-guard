@@ -54,6 +54,60 @@ class CdpOnlyDriver(FakeDriver):
 
 
 class CookieCaptureTest(unittest.TestCase):
+    def test_no_visible_window_fails_without_polling_cookies_or_logging_success(self) -> None:
+        attached, connection = MagicMock(), MagicMock()
+        connection.show_login_window.side_effect = RuntimeError("no visible login window")
+        logs = []
+        with (patch.object(cookie_capture, "_launch_browser_for_attach", return_value=attached),
+              patch.object(cookie_capture, "_CookieBrowser", return_value=connection),
+              patch.object(cookie_capture, "_wait_for_cookie") as wait,
+              patch.object(cookie_capture, "_close_attached_browser") as close):
+            with self.assertRaisesRegex(RuntimeError, "no visible login window"):
+                cookie_capture.capture_bilibili_cookie(log=logs.append)
+        wait.assert_not_called()
+        self.assertEqual(connection.close.call_count, 2)
+        self.assertEqual(close.call_count, 2)
+        self.assertFalse(any("浏览器已打开" in message for message in logs))
+
+    def test_existing_normal_login_window_is_activated_without_duplicate_page(self) -> None:
+        connection = object.__new__(cookie_capture._CookieBrowser)
+        connection.call = MagicMock(side_effect=[
+            {"targetInfos": [{"type": "page", "url": BILIBILI_LOGIN_URL, "targetId": "login"}]},
+            {"windowId": 7, "bounds": {"windowState": "normal"}}, {},
+        ])
+        connection.show_login_window()
+        self.assertEqual([call.args[0] for call in connection.call.call_args_list], [
+            "Target.getTargets", "Browser.getWindowForTarget", "Target.activateTarget",
+        ])
+
+    def test_capture_restores_login_window_before_waiting_for_cookie(self) -> None:
+        attached, connection = MagicMock(), MagicMock()
+        result = cookie_capture.CapturedCookie("Edge", "SESSDATA=fixture")
+        def wait(*args):
+            connection.show_login_window.assert_called_once()
+            return result
+        with (patch.object(cookie_capture, "_launch_browser_for_attach", return_value=attached),
+              patch.object(cookie_capture, "_CookieBrowser", return_value=connection),
+              patch.object(cookie_capture, "_wait_for_cookie", side_effect=wait),
+              patch.object(cookie_capture, "_close_attached_browser")):
+            self.assertIs(cookie_capture.capture_bilibili_cookie(), result)
+
+    def test_login_window_is_created_if_debugger_has_no_page(self) -> None:
+        connection = object.__new__(cookie_capture._CookieBrowser)
+        connection.call = MagicMock(side_effect=[
+            {"targetInfos": []}, {"targetId": "login"},
+            {"windowId": 7, "bounds": {"windowState": "minimized"}}, {}, {},
+        ])
+        connection.show_login_window()
+        calls = connection.call.call_args_list
+        self.assertEqual(calls[1].args, ("Target.createTarget", {
+            "url": BILIBILI_LOGIN_URL, "newWindow": True, "background": False,
+        }))
+        self.assertEqual(calls[3].args, ("Browser.setWindowBounds", {
+            "windowId": 7, "bounds": {"windowState": "normal"},
+        }))
+        self.assertEqual(calls[4].args, ("Target.activateTarget", {"targetId": "login"}))
+
     @unittest.skipUnless(cookie_capture.os.name == "nt", "Windows startup flags")
     def test_browser_is_shown_on_inherited_desktop(self) -> None:
         startup = cookie_capture._browser_startupinfo()

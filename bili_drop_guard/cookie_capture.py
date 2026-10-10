@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import ctypes
 import json
 import os
 import shutil
@@ -102,11 +103,16 @@ def capture_bilibili_cookie(timeout_seconds: int = 180, log: CookieLog | None = 
             if attached is None:
                 continue
             connection = _CookieBrowser(attached.debug_port, cancel_event)
+            connection.show_login_window(attached.process.pid)
         except CaptureCancelled:
+            if connection is not None:
+                connection.close()
             if attached is not None:
                 _close_attached_browser(attached)
             raise
         except Exception as exc:
+            if connection is not None:
+                connection.close()
             if attached is not None:
                 _close_attached_browser(attached)
             errors.append(f"{browser_name}：{exc}")
@@ -161,6 +167,27 @@ class _CookieBrowser:
                 raise RuntimeError(f"浏览器命令 {method} 失败")
             return message.get("result") or {}
         raise RuntimeError("连接登录浏览器超时，请重试")
+
+    def show_login_window(self, process_id: int | None = None) -> None:
+        # A browser-level debugger can be ready before any visible page exists.
+        targets = self.call("Target.getTargets").get("targetInfos") or []
+        target_id = next((item["targetId"] for item in targets
+                          if item.get("type") == "page"
+                          and item.get("url", "").startswith(BILIBILI_LOGIN_URL)), None)
+        if target_id is None:
+            target_id = self.call("Target.createTarget", {
+                "url": BILIBILI_LOGIN_URL, "newWindow": True, "background": False,
+            }).get("targetId")
+        if not target_id:
+            raise RuntimeError("浏览器未能创建登录窗口，请重试")
+        window = self.call("Browser.getWindowForTarget", {"targetId": target_id})
+        if window.get("bounds", {}).get("windowState") == "minimized":
+            self.call("Browser.setWindowBounds", {
+                "windowId": window["windowId"], "bounds": {"windowState": "normal"},
+            })
+        self.call("Target.activateTarget", {"targetId": target_id})
+        if os.name == "nt" and process_id is not None:
+            _show_browser_window(process_id, self._cancel_event)
 
     def close(self) -> None:
         try:
@@ -300,8 +327,54 @@ def _launch_browser_for_attach(browser_name: str, log: CookieLog | None = None,
     except Exception:
         _close_attached_browser(attached)
         raise
-    _log(log, f"已拉起 {browser_name} 的 B 站登录页，正在连接浏览器读取 Cookie")
+    _log(log, f"{browser_name} 调试服务已就绪，正在确认登录窗口")
     return attached
+
+
+def _show_browser_window(process_id: int, cancel_event: threading.Event | None = None) -> None:
+    """Restore only our isolated browser's window on the current desktop."""
+    from ctypes import wintypes
+
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    callback_type = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    user32.EnumWindows.argtypes = [callback_type, wintypes.LPARAM]
+    user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+    user32.GetClassNameW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+    user32.ShowWindowAsync.argtypes = [wintypes.HWND, ctypes.c_int]
+    user32.SetWindowPos.argtypes = [wintypes.HWND, wintypes.HWND, ctypes.c_int,
+                                   ctypes.c_int, ctypes.c_int, ctypes.c_int, wintypes.UINT]
+    user32.SetForegroundWindow.argtypes = [wintypes.HWND]
+    user32.IsWindowVisible.argtypes = [wintypes.HWND]
+    user32.IsIconic.argtypes = [wintypes.HWND]
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        _check_cancelled(cancel_event)
+        windows = []
+
+        @callback_type
+        def visit(hwnd: int, _param: int) -> bool:
+            pid = wintypes.DWORD()
+            user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+            if pid.value == process_id:
+                name = ctypes.create_unicode_buffer(256)
+                user32.GetClassNameW(hwnd, name, len(name))
+                if name.value == "Chrome_WidgetWin_1":
+                    windows.append(hwnd)
+            return True
+
+        user32.EnumWindows(visit, 0)
+        for hwnd in windows:
+            user32.ShowWindowAsync(hwnd, 9 if user32.IsIconic(hwnd) else 5)
+            # HWND_TOP, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW.
+            user32.SetWindowPos(hwnd, 0, 0, 0, 0, 0, 0x0043)
+            user32.SetForegroundWindow(hwnd)
+            if user32.IsWindowVisible(hwnd) and not user32.IsIconic(hwnd):
+                return
+        if cancel_event is not None:
+            cancel_event.wait(0.1)
+        else:
+            time.sleep(0.1)
+    raise RuntimeError("浏览器调试服务可连接，但当前桌面没有可见的登录窗口，请重试或使用“只打开登录页”")
 
 
 def _capture_profile_dir(browser_name: str) -> Path:

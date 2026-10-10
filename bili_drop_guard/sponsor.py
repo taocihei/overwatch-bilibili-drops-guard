@@ -308,6 +308,17 @@ class SponsorClient:
                 )
                 response.raise_for_status()
                 payload = response.json()
+        except requests.HTTPError as exc:
+            reason = "赞助服务暂时不可用，请稍后重试"
+            try:
+                detail = exc.response.json() if exc.response is not None else None
+                if isinstance(detail, dict):
+                    reason = str(detail.get("error") or detail.get("message") or reason)[:200]
+            except ValueError:
+                pass
+            raise SponsorUnavailable(reason) from exc
+        except requests.Timeout as exc:
+            raise SponsorUnavailable("支付通道响应超时，请点击重试获取二维码") from exc
         except requests.RequestException as exc:
             raise SponsorUnavailable("赞助服务暂时不可用，请稍后重试") from exc
         except ValueError as exc:

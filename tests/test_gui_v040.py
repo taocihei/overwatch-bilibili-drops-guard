@@ -50,6 +50,26 @@ class BackendNetworkLabelTest(unittest.TestCase):
 
 
 class RoundedPanelLayoutTest(_HiddenRootCase):
+    def test_switch_edges_have_blended_pixels_and_redraw_without_stacking(self) -> None:
+        switch = gui.SwitchToggle(self.root, "已关闭", lambda: None)
+        pixels = gui.ImageTk.getimage(switch._switch_image)
+        alpha = pixels.getchannel("A")
+        self.assertTrue(any(0 < value < 255 for value in alpha.tobytes()))
+        switch._anim_pos = 1.0
+        switch.text = "已开启"
+        switch._draw()
+        self.assertEqual(sum(switch.type(item) == "image" for item in switch.find_all()), 1)
+        self.assertEqual(sum(switch.type(item) == "text" for item in switch.find_all()), 1)
+
+    def test_controls_remain_usable_without_pillow(self) -> None:
+        with patch.object(gui, "Image", None):
+            button = gui.LabelButton(self.root, "开始挂宝", lambda: None, fill=gui.ACCENT)
+            switch = gui.SwitchToggle(self.root, "已关闭", lambda: None)
+            self.assertIsNone(button._button_image)
+            self.assertIsNone(switch._switch_image)
+            self.assertIn("polygon", {button.type(item) for item in button.find_all()})
+            self.assertIn("oval", {switch.type(item) for item in switch.find_all()})
+
     def test_auto_height_panel_does_not_keep_canvas_default_height(self) -> None:
         panel = gui.RoundedPanel(self.root, fill=gui.SURFACE, background=gui.APP_BG, padding=(14, 10))
         panel.pack(fill="x")
@@ -61,7 +81,7 @@ class RoundedPanelLayoutTest(_HiddenRootCase):
         self.assertGreater(configured_height, 30)
         self.assertLess(configured_height, 80)
 
-    def test_panels_and_buttons_use_fast_vector_items(self) -> None:
+    def test_panels_and_buttons_use_antialiased_images(self) -> None:
         panel = gui.RoundedPanel(
             self.root,
             fill=gui.SURFACE,
@@ -83,11 +103,10 @@ class RoundedPanelLayoutTest(_HiddenRootCase):
         panel._redraw()
         button._redraw()
 
-        self.assertTrue(panel.find_withtag("panel"))
-        self.assertFalse(panel.find_withtag("panel_image"))
-        self.assertIsNone(panel._panel_image)
-        self.assertIsNone(button._button_image)
-        self.assertNotIn("image", {button.type(item) for item in button.find_all()})
+        self.assertTrue(panel.find_withtag("panel_image"))
+        self.assertIsNotNone(panel._panel_image)
+        self.assertIsNotNone(button._button_image)
+        self.assertIn("image", {button.type(item) for item in button.find_all()})
 
 
 class StartupRenderingRegressionTest(unittest.TestCase):
@@ -311,7 +330,7 @@ class SmallWindowAndButtonLayoutTest(_HiddenRootCase):
             app.settings_canvas.yview_moveto(1.0)
             for _ in range(5):
                 app.update()
-            wanted = {"添加账号", "取消修改", "B站验证", "清空", "▶ 开始挂宝", "领取奖励"}
+            wanted = {"添加账号", "取消新增", "B站验证", "清空", "▶ 开始挂宝", "领取奖励"}
             found: dict[str, tk.Misc] = {}
 
             def collect(widget: tk.Misc) -> None:

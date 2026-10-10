@@ -7,6 +7,7 @@ import os
 import queue
 import re
 import sys
+import tempfile
 import threading
 import time
 import traceback
@@ -144,6 +145,29 @@ def _initial_window_size(root: tk.Misc) -> tuple[int, int]:
     return width, height
 
 
+def _smooth_image(canvas: tk.Canvas, width: int, height: int, shapes: list) -> object | None:
+    """Supersample geometry; keep text native so Windows still renders the fonts."""
+    if Image is None or ImageDraw is None or ImageTk is None:
+        return None
+    scale = 4
+    image = Image.new("RGBA", (width * scale, height * scale))
+    draw = ImageDraw.Draw(image)
+    for kind, coords, options in shapes:
+        if kind in {"rounded_rectangle", "ellipse"} and (coords[2] <= coords[0] or coords[3] <= coords[1]):
+            continue
+        scaled = dict(options)
+        for key in ("radius", "width"):
+            if key in scaled:
+                scaled[key] = round(scaled[key] * scale)
+        for key in ("fill", "outline"):
+            if key in scaled:
+                color = scaled[key]
+                scaled[key] = tuple(c // 256 for c in canvas.winfo_rgb(color)) if color else None
+        points = [(x * scale, y * scale) for x, y in coords] if kind in {"line", "polygon"} else tuple(c * scale for c in coords)
+        getattr(draw, kind)(points, **scaled)
+    return ImageTk.PhotoImage(image.resize((width, height), Image.Resampling.LANCZOS), master=canvas)
+
+
 class RoundedPanel(tk.Canvas):
     def __init__(
         self,
@@ -230,9 +254,17 @@ class RoundedPanel(tk.Canvas):
         self.delete("shadow")
         self.delete("panel_image")
         self._panel_image = None
+        shapes = []
         if self.shadow and width > 8 and height > 8:
-            self._rounded_rect(2, 4, width - 2, height - 1, self.radius, fill=PANEL_SHADOW, outline="", tags="shadow")
-        self._rounded_rect(1, 1, width - 3, height - 4, self.radius, fill=self.fill, outline=self.outline, tags="panel")
+            shapes.append(("rounded_rectangle", (2, 4, width - 2, height - 1),
+                           {"radius": self.radius, "fill": PANEL_SHADOW}))
+        shapes.append(("rounded_rectangle", (1, 1, width - 3, height - 4),
+                       {"radius": self.radius, "fill": self.fill, "outline": self.outline, "width": 1}))
+        self._panel_image = _smooth_image(self, width, height, shapes)
+        if self._panel_image is not None:
+            self.create_image(0, 0, anchor="nw", image=self._panel_image, tags=("panel", "panel_image"))
+        else:
+            self._draw_canvas_panel(width, height)
         self.tag_lower("panel", self._window)
         self.tag_lower("shadow", "panel")
         self.coords(self._window, self.pad_x, self.pad_y)
@@ -244,6 +276,11 @@ class RoundedPanel(tk.Canvas):
             self.itemconfigure(self._window, **window_options)
         if self.auto_height or self.auto_width:
             self.after_idle(self._sync_size)
+
+    def _draw_canvas_panel(self, width: int, height: int) -> None:
+        if self.shadow and width > 8 and height > 8:
+            self._rounded_rect(2, 4, width - 2, height - 1, self.radius, fill=PANEL_SHADOW, outline="", tags="shadow")
+        self._rounded_rect(1, 1, width - 3, height - 4, self.radius, fill=self.fill, outline=self.outline, tags="panel")
 
     def _rounded_rect(self, x1: int, y1: int, x2: int, y2: int, radius: int, **kwargs: object) -> None:
         points = [
@@ -330,6 +367,17 @@ class PillButton(tk.Canvas):
         self._last_drawn_state = state
         self.delete("all")
         radius = min(7, height // 2)
+        self._button_image = _smooth_image(self, width, height, [
+            ("rounded_rectangle", (1, 1, width - 1, height - 1),
+             {"radius": radius, "fill": self.fill, "outline": self.outline, "width": 1}),
+        ])
+        if self._button_image is not None:
+            self.create_image(0, 0, anchor="nw", image=self._button_image)
+        else:
+            self._draw_canvas_pill(width, height, radius)
+        self.create_text(width // 2, height // 2 - 1, text=self.text, fill=self.foreground, font=self.font, anchor="center")
+
+    def _draw_canvas_pill(self, width: int, height: int, radius: int) -> None:
         self.create_polygon(
             radius, 1, width - radius, 1, width, 1, width, radius,
             width, height - radius, width, height - 1, width - radius, height - 1,
@@ -339,7 +387,6 @@ class PillButton(tk.Canvas):
             fill=self.fill,
             outline=self.outline,
         )
-        self.create_text(width // 2, height // 2 - 1, text=self.text, fill=self.foreground, font=self.font, anchor="center")
 
 
 class FlatButton(tk.Button):
@@ -479,6 +526,31 @@ class LabelButton(tk.Canvas):
         self._last_drawn_state = state
         self.delete("all")
         self._button_image = None
+        shapes = []
+        if self.shadow and width > 5 and height > 5:
+            shapes.append(("rounded_rectangle", (1, 4, width - 1, height - 1),
+                           {"radius": self.radius, "fill": PANEL_SHADOW}))
+        shapes.append(("rounded_rectangle", (1, 1, width - 1, height - 1),
+                       {"radius": self.radius, "fill": fill, "outline": self.outline, "width": 1}))
+        label = self.text
+        text_x = width / 2
+        if label.startswith("▶ ") and Image is not None:
+            label = label[2:]
+            text_width = tkfont.Font(master=self, font=self.font).measure(label)
+            icon_left = (width - text_width - 16) / 2
+            cy = height / 2 - 1
+            shapes.append(("polygon", [(icon_left, cy - 4), (icon_left, cy + 4), (icon_left + 7, cy)],
+                           {"fill": foreground}))
+            text_x += 8
+        self._button_image = _smooth_image(self, width, height, shapes)
+        if self._button_image is not None:
+            self.create_image(0, 0, anchor="nw", image=self._button_image)
+        else:
+            label, text_x = self.text, width / 2
+            self._draw_button_fallback(width, height, fill)
+        self.create_text(text_x, height // 2 - 1, text=label, fill=foreground, font=self.font, anchor="center")
+
+    def _draw_button_fallback(self, width: int, height: int, fill: str) -> None:
         if self.shadow and width > 5 and height > 5:
             shadow_radius = self.radius
             self.create_polygon(
@@ -494,7 +566,6 @@ class LabelButton(tk.Canvas):
                 outline="",
             )
         self._draw_canvas_button(width, height, fill)
-        self.create_text(width // 2, height // 2 - 1, text=self.text, fill=foreground, font=self.font, anchor="center")
 
     def _draw_canvas_button(self, width: int, height: int, fill: str) -> None:
         radius = self.radius
@@ -589,6 +660,15 @@ class AccountCheck(tk.Canvas):
         inset = 2
         fill = ACCENT if checked else (ACCENT_SOFT if self._hovered else SURFACE)
         outline = ACCENT if checked else (ACCENT if self._focused else FIELD_OUTLINE)
+        shapes = [("rounded_rectangle", (inset, inset, self.size - inset, self.size - inset),
+                   {"radius": 6, "fill": fill, "outline": outline, "width": 1})]
+        if checked:
+            shapes.append(("line", [(5, 10), (9, 14), (15, 6)],
+                           {"fill": "#ffffff", "width": 2, "joint": "curve"}))
+        self._check_image = _smooth_image(self, self.size, self.size, shapes)
+        if self._check_image is not None:
+            self.create_image(0, 0, anchor="nw", image=self._check_image)
+            return
         self.create_polygon(
             6, inset,
             self.size - 6, inset,
@@ -713,6 +793,7 @@ class AppDialog(tk.Toplevel):
         self.bind("<Escape>", lambda _event: self.request_close())
         self.bind("<ButtonPress-1>", self._activate_from_pointer, add="+")
         self.protocol("WM_DELETE_WINDOW", self.request_close)
+        self.bind("<Configure>", self._on_dialog_configure, add="+")
         self.geometry(f"{width}x{height}")
         
         # after_idle 会排到主界面的大量首帧绘制之后，导致窗口明明
@@ -723,20 +804,36 @@ class AppDialog(tk.Toplevel):
         if sys.platform != "win32":
             return
         try:
-            w = max(1, self._dialog_width)
-            h = max(1, self._dialog_height)
-            if getattr(self, "_last_rgn_size", None) == (w, h):
+            from ctypes import wintypes
+
+            user32 = ctypes.WinDLL("user32", use_last_error=True)
+            gdi32 = ctypes.WinDLL("gdi32", use_last_error=True)
+            user32.GetAncestor.argtypes = [wintypes.HWND, wintypes.UINT]
+            user32.GetAncestor.restype = wintypes.HWND
+            user32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
+            user32.SetWindowRgn.argtypes = [wintypes.HWND, wintypes.HRGN, wintypes.BOOL]
+            gdi32.CreateRoundRectRgn.argtypes = [ctypes.c_int] * 6
+            gdi32.CreateRoundRectRgn.restype = wintypes.HRGN
+            gdi32.DeleteObject.argtypes = [wintypes.HANDLE]
+            hwnd = user32.GetAncestor(self.winfo_id(), 2)  # Tk's native wrapper window.
+            rect = wintypes.RECT()
+            if not hwnd or not user32.GetWindowRect(hwnd, ctypes.byref(rect)):
                 return
-            self._last_rgn_size = (w, h)
-            hwnd = self.winfo_id()
-            user32 = ctypes.windll.user32
-            gdi32 = ctypes.windll.gdi32
-            parent_hwnd = user32.GetParent(hwnd)
-            target_hwnd = parent_hwnd if parent_hwnd else hwnd
-            rgn = gdi32.CreateRoundRectRgn(0, 0, w + 1, h + 1, 20, 20)
-            user32.SetWindowRgn(target_hwnd, rgn, True)
-        except Exception:
+            w, h = rect.right - rect.left, rect.bottom - rect.top
+            if w <= 1 or h <= 1 or getattr(self, "_last_rgn_size", None) == (hwnd, w, h):
+                return
+            rgn = gdi32.CreateRoundRectRgn(0, 0, w + 1, h + 1, 24, 24)
+            if rgn:
+                if user32.SetWindowRgn(hwnd, rgn, True):
+                    self._last_rgn_size = (hwnd, w, h)
+                else:
+                    gdi32.DeleteObject(rgn)
+        except (AttributeError, OSError, tk.TclError):
             pass
+
+    def _on_dialog_configure(self, event: tk.Event) -> None:
+        if event.widget is self:
+            self._apply_rounded_shape()
 
     def _show_centered(self) -> None:
         if not self.winfo_exists():
@@ -1010,6 +1107,14 @@ class NumberInput(tk.Canvas):
         self._last_drawn_state = state
         self.delete("bg")
         r = self.radius
+        self._number_image = _smooth_image(self, width, height, [
+            ("rounded_rectangle", (1, 1, width - 1, height - 1),
+             {"radius": r, "fill": SOFT_SURFACE, "outline": BORDER, "width": 1}),
+        ])
+        if self._number_image is not None:
+            self.create_image(0, 0, anchor="nw", image=self._number_image, tags="bg")
+            self.tag_lower("bg")
+            return
         points = [
             r, 1, width - r, 1, width - 1, 1, width - 1, r,
             width - 1, height - r, width - 1, height - 1, width - r, height - 1,
@@ -1118,12 +1223,20 @@ class SwitchToggle(tk.Canvas):
             r, height - 1, 1, height - 1, 1, height - r,
             1, r, 1, 1,
         ]
-        self.create_polygon(points, smooth=True, splinesteps=18, fill=track, outline=border_col, width=1)
         knob_size = height - 8
         min_left = 4
         max_left = width - knob_size - 4
         knob_left = min_left + (max_left - min_left) * self._anim_pos
-        self.create_oval(knob_left, 4, knob_left + knob_size, 4 + knob_size, fill=knob, outline="")
+        self._switch_image = _smooth_image(self, width, height, [
+            ("rounded_rectangle", (1, 1, width - 1, height - 1),
+             {"radius": r, "fill": track, "outline": border_col, "width": 1}),
+            ("ellipse", (knob_left, 4, knob_left + knob_size, 4 + knob_size), {"fill": knob}),
+        ])
+        if self._switch_image is not None:
+            self.create_image(0, 0, anchor="nw", image=self._switch_image)
+        else:
+            self.create_polygon(points, smooth=True, splinesteps=18, fill=track, outline=border_col, width=1)
+            self.create_oval(knob_left, 4, knob_left + knob_size, 4 + knob_size, fill=knob, outline="")
         text_x = 36 if is_active else (width - 26)
         self.create_text(text_x, height // 2 - 1, text=self.text, fill=text_color, font=("Microsoft YaHei UI", 9, "bold"), anchor="center")
 
@@ -1226,8 +1339,10 @@ class WatchStatusCard(tk.Frame):
 
         ttk.Label(container, textvariable=self.summary_var, style="Muted.TLabel", wraplength=460).grid(row=0, column=0, sticky="ew", pady=(0, 10))
 
-        text_wrap = tk.Frame(container, bg=APP_BG)
-        text_wrap.grid(row=1, column=0, sticky="nsew")
+        text_panel = RoundedPanel(container, fill=SOFT_SURFACE, background=APP_BG,
+                                  radius=10, padding=(8, 8), auto_height=False)
+        text_panel.grid(row=1, column=0, sticky="nsew")
+        text_wrap = text_panel.inner
         text_wrap.columnconfigure(0, weight=1)
         text_wrap.rowconfigure(0, weight=1)
         text = tk.Text(
@@ -1245,9 +1360,7 @@ class WatchStatusCard(tk.Frame):
             font=("Consolas", 10),
         )
         text.grid(row=0, column=0, sticky="nsew")
-        scrollbar = ttk.Scrollbar(text_wrap, orient="vertical", command=text.yview, style="Vertical.TScrollbar")
-        scrollbar.grid(row=0, column=1, sticky="ns")
-        text.configure(yscrollcommand=scrollbar.set)
+        # Text retains native wheel/PageUp/PageDown scrolling without a visible rail.
         text.tag_configure("normal", foreground=SUCCESS)
         text.tag_configure("warning", foreground="#f59e0b")
         text.tag_configure("muted", foreground=MUTED)
@@ -1272,8 +1385,11 @@ class WatchStatusCard(tk.Frame):
                 pass
 
     def update_snapshot(self, snapshot: list[WatchWorkerStatus], summary: str) -> None:
+        if self.summary_var.get() != summary:
+            self.summary_var.set(summary)
+        if snapshot == self._snapshot:
+            return
         self._snapshot = list(snapshot)
-        self.summary_var.set(summary)
         self._render_status_grid()
         if self._detail_window is not None and self._detail_window.winfo_exists():
             self._render_detail()
@@ -1290,8 +1406,16 @@ class WatchStatusCard(tk.Frame):
             tk.Label(item, text=label, bg=self._background, fg=MUTED, font=("Microsoft YaHei UI", 8)).grid(row=0, column=1, sticky="w")
 
     def _render_status_grid(self) -> None:
+        colors = [self.STATE_COLORS.get(status.state, MUTED) for status in self._snapshot]
+        cells = getattr(self, "_status_cells", [])
+        if colors and len(cells) == len(colors):
+            for cell, color in zip(cells, colors):
+                if cell.itemcget("status", "fill") != color:
+                    cell.itemconfigure("status", fill=color, outline=color)
+            return
         for child in self._status_grid.winfo_children():
             child.destroy()
+        self._status_cells = []
         if not self._snapshot:
             self._legend.grid_remove()
             tk.Label(
@@ -1313,11 +1437,13 @@ class WatchStatusCard(tk.Frame):
             color = self.STATE_COLORS.get(status.state, MUTED)
             cell = tk.Canvas(self._status_grid, width=14, height=14, bg=self._background, highlightthickness=0, borderwidth=0)
             cell.grid(row=row, column=column, padx=2, pady=2)
-            cell.create_rectangle(2, 2, 12, 12, fill=color, outline=color)
+            cell.create_rectangle(2, 2, 12, 12, fill=color, outline=color, tags="status")
+            self._status_cells.append(cell)
 
     def _render_detail(self) -> None:
         if self._detail_text is None:
             return
+        previous_scroll = self._detail_text.yview()[0]
         self._detail_text.configure(state="normal")
         self._detail_text.delete("1.0", "end")
         width = 3 if len(self._snapshot) >= 100 else 2
@@ -1332,6 +1458,7 @@ class WatchStatusCard(tk.Frame):
         if not self._snapshot:
             self._detail_text.insert("end", "暂无多路计时数据，开启挂宝后实时更新。\n", "muted")
         self._detail_text.configure(state="disabled")
+        self._detail_text.yview_moveto(previous_scroll)
 
     def _format_detail(self, status: WatchWorkerStatus) -> str:
         if status.state == "正常" and status.interval:
@@ -1973,12 +2100,15 @@ class App(tk.Tk):
         account.grid(row=1, column=0, sticky="ew", pady=(0, 2))
         account.columnconfigure(0, weight=1)
 
-        tk.Label(account, text="挂机账号", bg=SURFACE, fg=MUTED, font=("Microsoft YaHei UI", 8, "bold")).grid(row=0, column=0, sticky="w", pady=(0, 4))
+        tk.Label(account, text="挂机账号 · 勾选参与挂机，切换编辑账号", bg=SURFACE, fg=MUTED, font=("Microsoft YaHei UI", 8, "bold")).grid(row=0, column=0, sticky="w", pady=(0, 4))
         self._account_check_frame = tk.Frame(account, bg=SURFACE, highlightthickness=0, borderwidth=0)
         self._account_check_frame.grid(row=1, column=0, sticky="ew", pady=(0, 6))
         self._build_account_checklist()
 
         tk.Label(account, text="账号名称", bg=SURFACE, fg=MUTED, font=("Microsoft YaHei UI", 8, "bold")).grid(row=2, column=0, sticky="w")
+        self.account_editor_status_var = tk.StringVar(value="")
+        tk.Label(account, textvariable=self.account_editor_status_var, bg=SURFACE, fg=ACCENT,
+                 font=("Microsoft YaHei UI", 8)).grid(row=2, column=0, sticky="e")
         account_entry_box = RoundedPanel(account, fill=FIELD_BG, background=SURFACE, radius=8, padding=(10, 5), min_height=32, outline=BORDER, shadow=False, auto_height=False)
         account_entry_box.grid(row=3, column=0, sticky="ew", pady=(3, 6))
         account_entry_box.inner.columnconfigure(0, weight=1)
@@ -2067,6 +2197,9 @@ class App(tk.Tk):
         def _on_cookie_modified(_event: tk.Event | None = None) -> None:
             if self.cookie_text.edit_modified():
                 self.cookie_text.edit_modified(False)
+                if (self.__dict__.get("_cookie_validation_running", False)
+                        and self.cookie_text.get("1.0", "end").strip() != self._cookie_validation_cookie):
+                    self._reset_cookie_validation()
                 self._refresh_cookie_placeholder()
         self.cookie_text.bind("<<Modified>>", _on_cookie_modified)
         self.after_idle(self._refresh_cookie_placeholder)
@@ -2079,7 +2212,8 @@ class App(tk.Tk):
         self.save_account_button.grid(row=0, column=0, sticky="ew", padx=(0, 6))
         self.cancel_account_button = LabelButton(cookie_actions, "取消修改", self._cancel_account_edit, fill=SECONDARY, foreground=TEXT, active_fill=SECONDARY_ACTIVE, height=32, font=("Microsoft YaHei UI", 8), radius=8, outline=BUTTON_OUTLINE)
         self.cancel_account_button.grid(row=0, column=1, sticky="ew", padx=(0, 6))
-        LabelButton(cookie_actions, "B站验证", self._validate_cookie_text, fill=SECONDARY, foreground=MUTED, active_fill=SECONDARY_ACTIVE, height=32, width=64, font=("Microsoft YaHei UI", 8), radius=8, outline=BUTTON_OUTLINE).grid(row=0, column=2, sticky="e", padx=(0, 4))
+        self.cookie_validate_button = LabelButton(cookie_actions, "B站验证", self._validate_cookie_text, fill=SECONDARY, foreground=MUTED, active_fill=SECONDARY_ACTIVE, height=32, width=64, font=("Microsoft YaHei UI", 8), radius=8, outline=BUTTON_OUTLINE)
+        self.cookie_validate_button.grid(row=0, column=2, sticky="e", padx=(0, 4))
         LabelButton(cookie_actions, "清空", self._clear_cookie_text, fill=SECONDARY, foreground=MUTED, active_fill=SECONDARY_ACTIVE, height=32, width=50, font=("Microsoft YaHei UI", 8), radius=8, outline=BUTTON_OUTLINE).grid(row=0, column=3, sticky="e")
         self._refresh_account_editor_actions()
 
@@ -3659,18 +3793,24 @@ class App(tk.Tk):
                     "expires_in_seconds": order.expires_in_seconds,
                     "qr_png": base64.b64encode(qr_data).decode("ascii"),
                 }
-            payload = json.dumps(
-                {"version": 1, "orders": records},
-                ensure_ascii=False,
-                separators=(",", ":"),
-            )
-            try:
-                APP_DIR.mkdir(parents=True, exist_ok=True)
-                temporary_path = SPONSOR_ORDER_CACHE_PATH.with_suffix(".tmp")
-                temporary_path.write_text(payload, encoding="utf-8")
-                os.replace(temporary_path, SPONSOR_ORDER_CACHE_PATH)
-            except OSError:
-                return
+        payload = json.dumps({"version": 1, "orders": records}, ensure_ascii=False, separators=(",", ":"))
+        temporary_path = None
+        try:
+            SPONSOR_ORDER_CACHE_PATH.parent.mkdir(parents=True, exist_ok=True)
+            # Never hold the UI's cache lock during disk I/O. Each writer owns its temp file.
+            with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", delete=False,
+                                             dir=SPONSOR_ORDER_CACHE_PATH.parent, suffix=".tmp") as stream:
+                temporary_path = Path(stream.name)
+                stream.write(payload)
+            os.replace(temporary_path, SPONSOR_ORDER_CACHE_PATH)
+        except OSError:
+            pass
+        finally:
+            if temporary_path is not None:
+                try:
+                    temporary_path.unlink(missing_ok=True)
+                except OSError:
+                    pass
 
     def _cache_sponsor_order(
         self,
@@ -3826,6 +3966,12 @@ class App(tk.Tk):
                         install_id=self._sponsor_install_id,
                         checkout_intent_id=intent_id,
                     )
+                    if self._sponsor_order_has_expired(order):
+                        # Reusing an expired idempotency key returns the old payment order.
+                        if attempt < 2:
+                            intent_id = create_checkout_intent_id()
+                            continue
+                        raise SponsorError("支付通道返回的二维码已过期，请重新获取")
                     qr_data = client.download_order_qr(order)
                     self._cache_sponsor_order(amount, client, order, qr_data)
                     return client, order, qr_data
@@ -4335,19 +4481,17 @@ class App(tk.Tk):
                 client, order, qr_data = self._get_or_create_sponsor_order(amount)
             except SponsorError as exc:
                 message = str(exc)
-                self.after(0, lambda: self._finish_sponsor_error(generation, message))
+                self._queue_ui(lambda: self._finish_sponsor_error(generation, message))
                 return
             except Exception:
-                self.after(
-                    0,
+                self._queue_ui(
                     lambda: self._finish_sponsor_error(
                         generation,
                         "二维码生成失败，请稍后重试",
                     ),
                 )
                 return
-            self.after(
-                0,
+            self._queue_ui(
                 lambda: self._finish_sponsor_order(
                     generation,
                     amount,
@@ -4425,15 +4569,15 @@ class App(tk.Tk):
                 status_client = client.new_session_client()
                 status = status_client.query_order(order.order_id)
             except SponsorError:
-                self.after(0, lambda: self._schedule_sponsor_poll(10000))
+                self._queue_ui(lambda: self._schedule_sponsor_poll(10000))
                 return
             except Exception:
-                self.after(0, lambda: self._schedule_sponsor_poll(10000))
+                self._queue_ui(lambda: self._schedule_sponsor_poll(10000))
                 return
             finally:
                 if status_client is not None:
                     status_client.close()
-            self.after(0, lambda: self._apply_sponsor_status(generation, status))
+            self._queue_ui(lambda: self._apply_sponsor_status(generation, status))
 
         threading.Thread(target=query_order, name="SponsorStatus", daemon=True).start()
 
@@ -4534,6 +4678,7 @@ class App(tk.Tk):
 
 
     def _clear_cookie_text(self) -> None:
+        self._reset_cookie_validation()
         self.cookie_text.delete("1.0", "end")
         self._refresh_cookie_placeholder()
         self._refresh_summary_bar()
@@ -4542,6 +4687,8 @@ class App(tk.Tk):
 
     def _validate_cookie_text(self) -> None:
         cookie = self.cookie_text.get("1.0", "end").strip()
+        if self.__dict__.get("_cookie_validation_running", False):
+            return
         if not cookie:
             self.cookie_validation_var.set("Cookie 未填写")
             self._show_notice("缺少 Cookie", "请先读取或粘贴 Cookie。")
@@ -4555,6 +4702,10 @@ class App(tk.Tk):
         self._cookie_validation_generation = getattr(self, "_cookie_validation_generation", 0) + 1
         generation = self._cookie_validation_generation
         self._cookie_validation_cookie = cookie
+        self._cookie_validation_running = True
+        button = self.__dict__.get("cookie_validate_button")
+        if button is not None:
+            button.set_appearance(text="验证中…", fill=ACCENT_SOFT, foreground=ACCENT)
         self.cookie_validation_var.set("B站验证中…")
         self._log("正在向 B 站验证 Cookie 登录状态")
         threading.Thread(
@@ -4563,6 +4714,13 @@ class App(tk.Tk):
             name="BilibiliCookieValidation",
             daemon=True,
         ).start()
+
+    def _reset_cookie_validation(self) -> None:
+        self._cookie_validation_generation = self.__dict__.get("_cookie_validation_generation", 0) + 1
+        self._cookie_validation_running = False
+        button = self.__dict__.get("cookie_validate_button")
+        if button is not None:
+            button.set_appearance(text="B站验证", fill=SECONDARY, foreground=MUTED, active_fill=SECONDARY_ACTIVE)
 
     def _validate_cookie_worker(self, cookie: str, generation: int) -> None:
         client: BilibiliClient | None = None
@@ -4599,6 +4757,7 @@ class App(tk.Tk):
             return
         if generation != getattr(self, "_cookie_validation_generation", 0):
             return
+        self._reset_cookie_validation()
         current_cookie = self.cookie_text.get("1.0", "end").strip()
         if current_cookie != getattr(self, "_cookie_validation_cookie", ""):
             self.cookie_validation_var.set("Cookie 已修改")
@@ -4643,14 +4802,7 @@ class App(tk.Tk):
         if not hasattr(self, "log_scrollbar"):
             return
         self.log_scrollbar.set(first, last)
-        try:
-            needs_scrollbar = float(first) > 0.0 or float(last) < 1.0
-        except ValueError:
-            needs_scrollbar = True
-        if needs_scrollbar:
-            self.log_scrollbar.grid()
-        else:
-            self.log_scrollbar.grid_remove()
+        self.log_scrollbar.grid_remove()
 
     def _show_manual_task_help(self) -> tk.Toplevel:
         return build_text_dialog(
@@ -4718,16 +4870,16 @@ class App(tk.Tk):
             getattr(self.config_data, "account_name", None),
         )
         if not account_names:
-            default_name = editing_name or getattr(self.config_data, "account_name", None) or "默认账号"
-            account_names = [default_name]
-            active.add(default_name)
+            tk.Label(frame, text="暂无已保存账号，填写 Cookie 后点击“添加账号”", bg=frame_bg,
+                     fg=MUTED, font=("Microsoft YaHei UI", 8), anchor="w").pack(fill="x", pady=5)
+            return
         for name in account_names:
             checked = previous_checks.get(name)
             if checked is None:
                 checked = name in active or (len(account_names) == 1)
             var = tk.BooleanVar(value=checked)
             self.account_checks[name] = var
-            is_current = name == editing_name or (not editing_name and name == account_names[0])
+            is_current = name == editing_name
             row_fill = ACCENT_SOFT if is_current else FIELD_BG
             row_panel = RoundedPanel(
                 frame,
@@ -4762,6 +4914,15 @@ class App(tk.Tk):
             )
             name_label.grid(row=0, column=1, sticky="ew")
             is_saved = any(account.name == name for account in self.config_data.accounts)
+            if is_saved:
+                if is_current:
+                    tk.Label(row, text="当前", bg=row_fill, fg=ACCENT,
+                             font=("Microsoft YaHei UI", 8)).grid(row=0, column=2, padx=(6, 0))
+                else:
+                    LabelButton(row, "切换", lambda n=name: self._select_account_for_edit(n),
+                                fill=row_fill, foreground=ACCENT, active_fill=ACCENT_SOFT_ACTIVE,
+                                height=22, width=44, radius=7, font=("Microsoft YaHei UI", 8)
+                                ).grid(row=0, column=2, padx=(6, 0))
             if is_saved and len(self.config_data.accounts) > 1:
                 delete_button = LabelButton(
                     row,
@@ -4776,7 +4937,7 @@ class App(tk.Tk):
                     radius=7,
                     outline="#fecdd3" if is_current else "",
                 )
-                delete_button.grid(row=0, column=2, sticky="e", padx=(8, 0))
+                delete_button.grid(row=0, column=3, sticky="e", padx=(8, 0))
             for selectable in (row_panel, row, name_label):
                 selectable.bind("<Button-1>", lambda _event, n=name: self._select_account_for_edit(n))
 
@@ -4838,6 +4999,7 @@ class App(tk.Tk):
         self._load_account_editor(name)
 
     def _load_account_editor(self, name: str) -> None:
+        self._reset_cookie_validation()
         self.editing_account_name = name
         self._draft_account_name = ""
         self.selected_account_var.set(name)
@@ -4869,6 +5031,7 @@ class App(tk.Tk):
         self._begin_new_account()
 
     def _begin_new_account(self) -> None:
+        self._reset_cookie_validation()
         name = self._next_account_name()
         self.editing_account_name = None
         self._draft_account_name = name
@@ -4921,6 +5084,13 @@ class App(tk.Tk):
             foreground="#ffffff",
             active_fill=ACCENT_ACTIVE,
         )
+        hint = self.__dict__.get("account_editor_status_var")
+        if hint is not None:
+            hint.set("正在编辑已保存账号" if editing_existing else "新增账号 · 保存后可切换")
+        cancel = self.__dict__.get("cancel_account_button")
+        if cancel is not None:
+            cancel.set_appearance(text="取消修改" if editing_existing else "取消新增",
+                                  fill=SECONDARY, foreground=TEXT, active_fill=SECONDARY_ACTIVE)
 
     def _save_account(self) -> None:
         name = self.account_name_var.get().strip()
@@ -5086,6 +5256,9 @@ class App(tk.Tk):
         self.config_data = config
 
     def _start(self) -> None:
+        if self.__dict__.get("_stop_pending", False):
+            self._log("上一轮任务正在停止，请稍候")
+            return
         if self._account_editor_is_dirty():
             self._show_notice("账号修改未保存", "请先点击“保存修改”或“添加账号”，再开始挂宝。")
             return
@@ -5125,9 +5298,9 @@ class App(tk.Tk):
             return
         if self.watcher:
             # 停掉上一个协调器（例如此前只点过“领取”而临时建的那个），避免线程泄漏
-            if self.watcher.stop() is False:
-                self._log("上一轮请求仍在退出，请稍后再启动")
-                return
+            self._stop()
+            self._log("上一轮任务正在清理，结束后可再次开始")
+            return
         self._stop_pending = False
         self.watcher = MultiAccountWatcher(account_options, self._thread_log)
         self.watcher.start()
@@ -5154,11 +5327,23 @@ class App(tk.Tk):
         self._progress_log(start_message)
 
     def _stop(self) -> None:
-        if self.watcher:
-            self._stop_pending = self.watcher.stop() is False
-            # 置空，避免之后“领取”复用已停止的协调器（其停止标志已置位会导致领取空转）
-            if not self._stop_pending:
-                self.watcher = None
+        if self.__dict__.get("_stop_pending", False):
+            return
+        watcher = self.watcher
+        if watcher is not None:
+            self._stop_pending = True
+            def stop_worker() -> None:
+                try:
+                    while watcher.stop() is False:
+                        if self.__dict__.get("_closing", False):
+                            return
+                        time.sleep(0.1)
+                except Exception as exc:
+                    message = str(exc)
+                    self._queue_ui(lambda: self._finish_stop(watcher, message))
+                else:
+                    self._queue_ui(lambda: self._finish_stop(watcher))
+            threading.Thread(target=stop_worker, name="WatchStop", daemon=True).start()
         self._set_status("未运行")
         self.started_at = None
         self._progress_terminal = True
@@ -5168,6 +5353,18 @@ class App(tk.Tk):
             self.progress_ring.set_state(text="已停止", caption="可再次启动", value=0.08, color=FAINT)
             self.progress_title_var.set("已停止")
             self.progress_detail_var.set("再次点击开始挂宝后继续检查任务。")
+
+        if watcher is not None:
+            self._set_status("正在停止")
+
+    def _finish_stop(self, watcher: object, error: str = "") -> None:
+        self._stop_pending = False
+        if self.watcher is watcher:
+            if not error:
+                self.watcher = None
+            self._set_status("未运行")
+        if error:
+            self._log(f"停止任务失败：{error}")
 
     def _capture_cookie(self) -> None:
         if self.cookie_capture_thread and self.cookie_capture_thread.is_alive():
@@ -5249,12 +5446,9 @@ class App(tk.Tk):
         self._log(f"自动登录凭据已保存到原账号：{target}")
 
     def _claim(self) -> None:
-        if self.__dict__.get("_stop_pending", False) and self.watcher:
-            if self.watcher.stop() is False:
-                self._log("上一轮请求仍在退出，请稍后再领取")
-                return
-            self.watcher = None
-            self._stop_pending = False
+        if self.__dict__.get("_stop_pending", False):
+            self._log("上一轮任务正在停止，请稍后再领取")
+            return
         # 还没开始挂宝时，也允许单独点击领取：临时构造一个协调器，对勾选账号各领一次
         # （不会启动心跳 worker，因为没调用 .start()）。
         if not self.watcher:
@@ -5408,7 +5602,9 @@ class App(tk.Tk):
             size = 10
             self.cmd_status_dot.create_oval(pad, pad, size - pad, size - pad, fill=SUCCESS if message == "运行中" else FAINT, outline="")
         if hasattr(self, "start_button"):
-            if message == "运行中":
+            if message == "正在停止":
+                self.start_button.set_appearance(text="正在停止…", fill=SECONDARY, foreground=MUTED)
+            elif message == "运行中":
                 self.start_button.set_appearance(text="停止挂宝", fill=DANGER_BG, foreground=DANGER, active_fill="#fee2e2")
             else:
                 self.start_button.set_appearance(text="▶ 开始挂宝", fill=PRIMARY, foreground="#ffffff", active_fill=PRIMARY_ACTIVE)
@@ -5823,7 +6019,20 @@ class App(tk.Tk):
             "自动识别领奖暂不可用",
         ))
 
+    def _queue_ui(self, callback: Callable[[], None]) -> None:
+        # Workers only touch Python objects, never Tk (including Tk.after).
+        if not self.__dict__.get("_closing", False):
+            self.__dict__.setdefault("_ui_callbacks", queue.Queue()).put(callback)
+
     def _drain_logs(self) -> None:
+        callbacks = self.__dict__.get("_ui_callbacks")
+        if callbacks is not None:
+            for _ in range(10):
+                try:
+                    callback = callbacks.get_nowait()
+                except queue.Empty:
+                    break
+                callback()
         started = time.perf_counter()
         self._draining_logs = True
         try:
@@ -5882,7 +6091,7 @@ class App(tk.Tk):
             self._draining_logs = False
             if self.__dict__.pop("_log_render_pending", False):
                 self._render_log_text()
-        self.after(10 if not self.log_queue.empty() else 200, self._drain_logs)
+        self.after(20 if not self.log_queue.empty() else 80, self._drain_logs)
 
     def _poll_watch_status(self) -> None:
         try:
@@ -5924,8 +6133,8 @@ class App(tk.Tk):
             # 退出流程不因磁盘或已销毁的 Tk 变量卡住。配置仍保留
             # save_config 的原子写入语义，不会留下半个 JSON。
             pass
-        if self.watcher:
-            self.watcher.stop()
+        if self.watcher and not self.__dict__.get("_stop_pending", False):
+            threading.Thread(target=self.watcher.stop, name="WatchShutdown", daemon=True).start()
         super().destroy()
 
 
