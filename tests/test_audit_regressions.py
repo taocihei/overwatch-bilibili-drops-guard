@@ -6,6 +6,8 @@ import threading
 import time
 import unittest
 import weakref
+from concurrent.futures import ThreadPoolExecutor
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 from bili_drop_guard import gui
@@ -23,7 +25,7 @@ class AuditRegressionTests(unittest.TestCase):
         app = object.__new__(gui.App)
         app._cookie_capture_cancel = threading.Event()
         app.watcher = None
-        app._save_runtime_settings_on_close = MagicMock()
+        app._save_runtime_settings_on_close = MagicMock(return_value=None)
         with patch.object(gui.tk.Tk, 'destroy') as destroy:
             app.destroy()
         self.assertTrue(app._cookie_capture_cancel.is_set())
@@ -224,6 +226,104 @@ class AuditRegressionTests(unittest.TestCase):
         self.assertGreater(app.log_queue.qsize(), 0)
         self.assertGreater(app._log.call_count, 0)
 
+    def test_failed_callback_and_message_do_not_stop_queue_drain(self):
+        app = object.__new__(gui.App)
+        app.log_queue = queue.Queue()
+        app.log_queue.put("bad")
+        app.log_queue.put("next")
+        app._ui_callbacks = queue.Queue()
+        app._ui_callbacks.put(MagicMock(side_effect=RuntimeError("callback")))
+        good_callback = MagicMock()
+        app._ui_callbacks.put(good_callback)
+        processed = []
+
+        def process(message):
+            if message == "bad":
+                raise ValueError("bad message")
+            processed.append(message)
+
+        app._process_log_message = process
+        app.after = MagicMock()
+        with self.assertLogs(gui.__name__, level="ERROR"):
+            app._drain_logs()
+        good_callback.assert_called_once()
+        self.assertEqual(processed, ["next"])
+        app.after.assert_called_once_with(80, app._drain_logs)
+
+    def test_full_log_updates_only_the_evicted_lines_and_new_text(self):
+        app = object.__new__(gui.App)
+        app.log_entries = [("task", "line one\nline two\n\n")] + [("task", "history\n")] * 1999
+        app.log_text = FakeLogText()
+        app.log_view_var = FakeVar("task")
+        app._render_log_text()
+        with (patch.object(app.log_text, "delete", wraps=app.log_text.delete) as delete,
+              patch.object(app.log_text, "insert", wraps=app.log_text.insert) as insert):
+            app._log("latest")
+        delete.assert_called_once_with("1.0", "4.0")
+        self.assertIn("latest", insert.call_args.args[1])
+        self.assertEqual(app.log_text.value, app._current_log_content())
+
+    def test_config_saves_in_order_without_waiting_on_disk_in_gui(self):
+        app = object.__new__(gui.App)
+        app._log = MagicMock()
+        app._show_notice = MagicMock()
+        app._config_writer = ThreadPoolExecutor(max_workers=1)
+        entered, release = threading.Event(), threading.Event()
+        seen = []
+
+        def write(config):
+            seen.append(config.room_id)
+            if config.room_id == "1":
+                entered.set()
+                self.assertTrue(release.wait(2))
+
+        try:
+            with patch.object(gui, "save_config", side_effect=write):
+                first = app._persist_config(AppConfig(room_id="1"))
+                self.assertTrue(entered.wait(1))
+                second = app._persist_config(AppConfig(room_id="2"))
+                self.assertFalse(first.done())
+                self.assertFalse(second.done())
+                release.set()
+                second.result(2)
+            self.assertEqual(seen, ["1", "2"])
+        finally:
+            release.set()
+            app._config_writer.shutdown()
+
+    def test_stop_skips_rest_of_explicit_task_queries(self):
+        watcher = LiveWatcher(WatchOptions(cookie="a=b", room_id="1", task_ids=["first", "second"]), lambda _line: None)
+        with patch("bili_drop_guard.watcher.BilibiliClient") as client:
+            def stop_during_first_query(*_args, **_kwargs):
+                watcher.stop()
+                return {}
+            client.return_value.get_user_task_progress.side_effect = stop_during_first_query
+            watcher._check_explicit_task_ids(1)
+        client.return_value.get_user_task_progress.assert_called_once_with(1, task_id="first")
+        client.return_value.close.assert_called_once()
+
+    def test_standalone_claim_rebuilds_account_list_when_previous_batch_finishes(self):
+        app = object.__new__(gui.App)
+        previous = SimpleNamespace(running=False, claiming=False, claim_completed_tasks=MagicMock())
+        app.watcher = previous
+        app._account_editor_is_dirty = lambda: False
+        app.room_var = FakeVar("1")
+        app.account_checks = {"B": FakeVar(True)}
+        config = AppConfig(cookie="DedeUserID=2", room_id="1",
+                           accounts=[AccountProfile("B", "DedeUserID=2")], active_accounts=["B"])
+        app._current_config = lambda: config
+        app._save = lambda: config
+        app._log = MagicMock()
+        app._progress_log = MagicMock()
+        app.reward_status_var = FakeVar("")
+        app.reward_title_var = FakeVar("")
+        app.reward_detail_var = FakeVar("")
+        with patch.object(gui, "MultiAccountWatcher") as coordinator:
+            app._claim()
+        self.assertEqual([name for name, _options in coordinator.call_args.args[0]], ["B"])
+        coordinator.return_value.claim_completed_tasks.assert_called_once()
+        previous.claim_completed_tasks.assert_not_called()
+
     def test_visible_logs_are_inserted_once_per_drain_and_only_append_new_text(self):
         app = object.__new__(gui.App)
         app.log_entries = [('task', 'previous history\n')]
@@ -266,9 +366,7 @@ class AuditRegressionTests(unittest.TestCase):
             with patch.object(gui.SponsorClient, 'from_environment', return_value=slow_batch):
                 app._warm_sponsor_service()
                 self.assertTrue(blocked.wait(1))
-                deadline = time.monotonic() + 0.5
-                while app._cached_sponsor_order('5.00') is None and time.monotonic() < deadline:
-                    time.sleep(0.01)
+                app._get_or_create_sponsor_order('5.00')
                 self.assertIsNotNone(app._cached_sponsor_order('5.00'))
         finally:
             release.set()

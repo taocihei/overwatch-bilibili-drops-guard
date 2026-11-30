@@ -530,6 +530,8 @@ class LiveWatcherTest(unittest.TestCase):
         live_watcher = LiveWatcher(WatchOptions(cookie="a=b", room_id="1"), lambda _message: None)
         self.assertTrue(live_watcher._is_already_claimed_error(RuntimeError("任务奖励已经领取")))
         self.assertTrue(live_watcher._is_already_claimed_error(RuntimeError("请勿重复领取")))
+        self.assertTrue(live_watcher._is_already_claimed_error(RuntimeError("DAY1观察奖励 | DAY1观看时长 | 观察计时: 库存已经使用完")))
+        self.assertTrue(live_watcher._is_already_claimed_error(RuntimeError("库存已耗尽")))
         # 含“已领取”但语义是失败/未领取的消息，不应被当成已领取成功
         self.assertFalse(live_watcher._is_already_claimed_error(RuntimeError("请确认任务是否已领取")))
         self.assertFalse(live_watcher._is_already_claimed_error(RuntimeError("网络超时")))

@@ -29,6 +29,7 @@ class DesktopInteractionTest(unittest.TestCase):
         self.app.destroy()
 
     def test_detail_has_native_rounded_corners_and_no_visible_scrollbar(self):
+        self.app.deiconify()
         dialog = self.app.watch_status_card.show_detail_window()
         self.app.update()
         text = self.app.watch_status_card._detail_text
@@ -55,7 +56,7 @@ class DesktopInteractionTest(unittest.TestCase):
         rows = [gui.WatchWorkerStatus(i, "正常", 30, "测试") for i in range(1, 101)]
         card.update_snapshot(rows, "100 routes")
         card.show_detail_window()
-        self.app.update()
+        self.app.update_idletasks()  # Lay out the sample without polling a live watcher.
         card._detail_text.yview_moveto(0.6)
         before_scroll = card._detail_text.yview()
         before_widgets = card._status_grid.winfo_children()
@@ -63,7 +64,7 @@ class DesktopInteractionTest(unittest.TestCase):
         self.assertEqual(card._status_grid.winfo_children(), before_widgets)
         self.assertEqual(card._detail_text.yview(), before_scroll)
 
-    def test_draft_does_not_highlight_saved_account_and_switch_is_explicit(self):
+    def test_draft_does_not_highlight_saved_account_and_management_is_explicit(self):
         app = self.app
         app.config_data.accounts = [gui.AccountProfile("主号", "SESSDATA=fixture")]
         app._load_account_editor("主号")
@@ -71,10 +72,11 @@ class DesktopInteractionTest(unittest.TestCase):
         rows = app._account_check_frame.winfo_children()
         self.assertFalse(any(getattr(row, "is_current_account", False) for row in rows))
         buttons = [child for row in rows for child in row.inner.winfo_children()
-                   if isinstance(child, gui.LabelButton) and child.text == "切换"]
+                   if isinstance(child, gui.LabelButton) and child.text == "管理"]
         self.assertEqual(len(buttons), 1)
         buttons[0].command()
         self.assertEqual(app.editing_account_name, "主号")
+        self.assertTrue(app._account_editor_is_open())
 
     def test_repeated_validation_clicks_launch_one_request(self):
         self.app.cookie_text.insert("1.0", "SESSDATA=x; bili_jct=y; DedeUserID=1")

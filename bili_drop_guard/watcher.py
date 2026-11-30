@@ -156,6 +156,10 @@ class LiveWatcher:
             or any(thread.is_alive() for thread in self._watch_threads)
         )
 
+    @property
+    def claiming(self) -> bool:
+        return self._claim_thread is not None and self._claim_thread.is_alive()
+
     def start(self) -> None:
         if self.running:
             self.log("已经在运行中")
@@ -349,6 +353,8 @@ class LiveWatcher:
 
     def _poll_task_features(self, client: BilibiliClient, up_id: int) -> None:
         found_activity_claimable = self._check_activity_task_progress(client)
+        if self._stop.is_set():
+            return
         activity_available = self._last_activity_progress_available
         with self._claim_lock:
             has_activity_tasks = bool(self._activity_task_ids)
@@ -361,6 +367,8 @@ class LiveWatcher:
             if should_check_generic
             else False
         )
+        if self._stop.is_set():
+            return
         generic_available = self._last_generic_progress_available if should_check_generic else False
         found_explicit_claimable = self._check_explicit_task_ids(up_id)
         self._record_task_monitor_health(activity_available or (not has_activity_tasks and generic_available))
@@ -955,6 +963,8 @@ class LiveWatcher:
 
     def _start_claim_thread(self, *, log_if_running: bool) -> bool:
         with self._claim_run_lock:
+            if self._stop.is_set():
+                return False
             if self._claim_thread and self._claim_thread.is_alive():
                 if log_if_running:
                     self.log("领取线程正在运行中")
@@ -981,13 +991,15 @@ class LiveWatcher:
         announce_claimable: bool = True,
     ) -> bool:
         self._last_activity_progress_available = False
+        if self._stop.is_set():
+            return False
         self._discover_activity_task_ids_if_due(client, announce_progress=False)
         with self._claim_lock:
             if self._activity_task_ids:
                 task_ids = self._merge_task_ids([], self._activity_task_ids)
             else:
                 task_ids = self._merge_task_ids(self.options.task_ids or [], set())
-        if not task_ids:
+        if not task_ids or self._stop.is_set():
             return False
         try:
             progress = client.get_activity_task_progress(task_ids)
@@ -1094,6 +1106,7 @@ class LiveWatcher:
                         "group_label": node.get("group_label") or "",
                         "group_index": node.get("group_index"),
                         "task_name": node.get("task_name") or node.get("name") or node.get("title") or "",
+                        "parent_task_name": node.get("parent_task_name") or "",
                         "award_name": node.get("award_name") or "",
                         "active_start": node.get("active_start"),
                         "active_end": node.get("active_end"),
@@ -1156,6 +1169,8 @@ class LiveWatcher:
             if meta.get("task_name"):
                 if not node.get("task_name"):
                     node["task_name"] = meta["task_name"]
+            if meta.get("parent_task_name") and not node.get("parent_task_name"):
+                node["parent_task_name"] = meta["parent_task_name"]
             if meta.get("active_start") is not None and node.get("active_start") is None:
                 node["active_start"] = meta["active_start"]
             if meta.get("active_end") is not None and node.get("active_end") is None:
@@ -1326,7 +1341,7 @@ class LiveWatcher:
         return score
 
     def _has_pending_watch_progress(self, progress: dict[str, Any]) -> bool:
-        for node in self._watch_progress_nodes(progress):
+        for node in self._watch_progress_nodes(progress, prefer_official=False):
             if self._node_received(node):
                 continue
             current, target = self._task_progress_values(node)
@@ -1337,7 +1352,9 @@ class LiveWatcher:
                 continue
         return False
 
-    def _watch_progress_nodes(self, progress: dict[str, Any]) -> list[dict[str, Any]]:
+    def _watch_progress_nodes(
+        self, progress: dict[str, Any], *, prefer_official: bool = True,
+    ) -> list[dict[str, Any]]:
         """只选出能代表直播时长的任务。
 
         totalv2 一个页面常同时返回关注、分享、投票和观看任务；若直接取
@@ -1349,8 +1366,22 @@ class LiveWatcher:
         nodes, _group_label, _hidden_count = self._focus_task_nodes(nodes)
         # 已完成/已领取的观看任务仍要保留在实绩分数里，否则最后一次
         # totalv2 从 28 -> 30 时会因 status=3 被过滤，UI 永远停在 28/30。
-        visible_nodes = [node for node in nodes if not self._skip_empty_placeholder_node(node)]
-        labeled_nodes = [node for node in visible_nodes if self._watch_task_name_matches(node)]
+        visible_nodes = []
+        labeled_nodes = []
+        official_nodes = []
+        for node in nodes:
+            if self._skip_empty_placeholder_node(node):
+                continue
+            name = self._watch_task_name(node)
+            if any(hint in name for hint in NON_LIVE_WATCH_NAME_HINTS):
+                continue
+            visible_nodes.append(node)
+            if any(hint in name for hint in WATCH_TASK_NAME_HINTS):
+                labeled_nodes.append(node)
+                if "官方赛事直播" in name:
+                    official_nodes.append(node)
+        if prefer_official and official_nodes:
+            return official_nodes
         if labeled_nodes:
             return labeled_nodes
 
@@ -1369,20 +1400,16 @@ class LiveWatcher:
         # parent_task_id。单父任务时仍可安全回退到唯一可见节点。
         return visible_nodes if len(visible_nodes) == 1 else []
 
-    def _watch_task_name_matches(self, node: dict[str, Any]) -> bool:
-        names = [self._task_display_name(node)]
+    def _watch_task_name(self, node: dict[str, Any]) -> str:
+        names = [self._task_display_name(node), str(node.get("parent_task_name") or "")]
         task_id = self._task_id_from_node(node)
         parent_task_id = str(node.get("parent_task_id") or node.get("parentTaskId") or "").strip()
         with self._claim_lock:
             for candidate in (task_id, parent_task_id):
                 if candidate:
-                    meta_name = str((self._activity_task_meta.get(candidate) or {}).get("task_name") or "")
-                    if meta_name:
-                        names.append(meta_name)
-        text = " ".join(names).casefold()
-        if any(hint in text for hint in NON_LIVE_WATCH_NAME_HINTS):
-            return False
-        return any(hint in text for hint in WATCH_TASK_NAME_HINTS)
+                    meta = self._activity_task_meta.get(candidate) or {}
+                    names.extend(str(meta.get(key) or "") for key in ("task_name", "parent_task_name"))
+        return " ".join(names).casefold()
 
     def _tracking_task_id_from_node(self, node: dict[str, Any]) -> str:
         parent_task_id = node.get("parent_task_id") or node.get("parentTaskId")
@@ -1425,6 +1452,8 @@ class LiveWatcher:
     def _summarize_detected_tasks(self, progress: dict[str, Any]) -> str:
         nodes = sorted(self._iter_task_nodes(progress), key=self._task_sort_key)
         nodes, group_label, hidden_count = self._focus_task_nodes(nodes)
+        if self._activity_tracking_task_ids(progress):
+            nodes = self._watch_progress_nodes(progress) or nodes
         lines: list[str] = []
         for node in nodes:
             if self._skip_task_summary_node(node):
@@ -1464,6 +1493,8 @@ class LiveWatcher:
         self.log(f"正在检查你手动填写的 {len(task_ids)} 个任务")
         found_claimable = False
         for task_id in task_ids:
+            if self._stop.is_set():
+                break
             if stop_scan.is_set():
                 self.log("已识别到完成任务，停止剩余任务检查，等待点击领取奖励")
                 break
@@ -1479,10 +1510,12 @@ class LiveWatcher:
         return found_claimable
 
     def _check_one_explicit_task(self, up_id: int, task_id: str, stop_scan: threading.Event) -> str:
-        if stop_scan.is_set():
+        if self._stop.is_set() or stop_scan.is_set():
             return ""
         client = BilibiliClient(self.options.cookie)
         try:
+            if self._stop.is_set():
+                return ""
             progress = client.get_user_task_progress(up_id, task_id=task_id)
             claimable_tasks = self._find_claimable_task_refs(progress)
             if not claimable_tasks:
@@ -1504,6 +1537,8 @@ class LiveWatcher:
             self.log(f"领取失败：{self._friendly_error(exc)}")
 
     def _claim_completed_worker_impl(self) -> None:
+        if self._stop.is_set():
+            return
         up_id = self._resolve_up_id()
         if not up_id:
             self.log("缺少主播 UID，暂时无法领取")
@@ -1629,6 +1664,7 @@ class LiveWatcher:
             return f"已跳过：{self._claim_task_label(task_id)} 正在领取"
         label = self._claim_task_label(task_id)
         already_received = False
+        last_exc_text = ""
         client: BilibiliClient | None = None
         try:
             client = BilibiliClient(self.options.cookie)
@@ -1643,6 +1679,7 @@ class LiveWatcher:
             if not self._is_already_claimed_error(exc):
                 raise
             already_received = True
+            last_exc_text = str(exc)
         finally:
             if client is not None:
                 self._close_client(client)
@@ -1653,6 +1690,8 @@ class LiveWatcher:
             self._claimable_task_ids.discard(task_id)
             self._completed_unreceived_task_ids.discard(task_id)
         if already_received:
+            if any(term in last_exc_text for term in ("库存", "使用完", "耗尽", "发完")):
+                return f"已跳过：{label}（{last_exc_text}）"
             return f"已领取：{label}（此前已领取）"
         return f"已领取：{label}"
 
@@ -1674,10 +1713,26 @@ class LiveWatcher:
         return "请求频率过高" in text or "频率" in text or "稍后再试" in text or "操作太快" in text
 
     def _is_already_claimed_error(self, exc: Exception) -> bool:
-        # 只认 B 站“已经领取/重复领取”这类明确文案；不要用裸“已领取”，
+        # 只认 B 站“已经领取/重复领取/库存已经使用完”这类明确文案；不要用裸“已领取”，
         # 否则像“请确认是否已领取”这种失败文案会被误判成已领取而丢弃任务。
         text = str(exc)
-        return "已经领取" in text or "重复领取" in text
+        if "请确认" in text or "未领取" in text:
+            return False
+        return any(
+            phrase in text
+            for phrase in (
+                "已经领取",
+                "重复领取",
+                "库存已经使用完",
+                "库存已使用完",
+                "库存已耗尽",
+                "库存不足",
+                "奖品已发完",
+                "奖励已发完",
+                "已使用完",
+                "不可重复领取",
+            )
+        )
 
     def _friendly_error(self, exc: Exception) -> str:
         text = str(exc)
@@ -1731,6 +1786,8 @@ class LiveWatcher:
         announce_claimable: bool = False,
         log_refresh: bool = True,
     ) -> bool:
+        if self._stop.is_set():
+            return False
         if log_refresh:
             self.log("领取前刷新任务进度")
         client = BilibiliClient(self.options.cookie)
@@ -1749,16 +1806,19 @@ class LiveWatcher:
                     announce_claimable=False,
                     track_server_progress=False,
                 )
-            self._check_activity_task_progress(
-                client,
-                announce_claimable=announce_claimable,
-            )
+            if not self._stop.is_set():
+                self._check_activity_task_progress(
+                    client,
+                    announce_claimable=announce_claimable,
+                )
         finally:
             self._close_client(client)
 
         with self._claim_lock:
             task_ids = self._merge_task_ids(self.options.task_ids or [], set())
         for task_id in task_ids:
+            if self._stop.is_set():
+                return False
             try:
                 self._check_one_explicit_task(up_id, task_id, threading.Event())
             except Exception as exc:
@@ -1773,6 +1833,8 @@ class LiveWatcher:
         text_parts: list[str] = []
         nodes = sorted(self._iter_task_nodes(progress), key=self._task_sort_key)
         nodes, group_label, hidden_count = self._focus_task_nodes(nodes)
+        if self._activity_tracking_task_ids(progress):
+            nodes = self._watch_progress_nodes(progress) or nodes
         received_summary = self._summarize_all_received_tasks(nodes, group_label, hidden_count)
         if received_summary:
             return received_summary
@@ -2027,7 +2089,8 @@ class LiveWatcher:
     def _task_group_key(self, node: dict[str, Any]) -> tuple[int, str] | None:
         group_label = str(node.get("group_label") or "").strip()
         group_index = node.get("group_index")
-        if not group_label and group_index is None:
+        # Multiple sections without dates are concurrent; group_index only orders them.
+        if not group_label and (node.get("active_start") is None or node.get("active_end") is None):
             return None
         try:
             sort_index = int(group_index)

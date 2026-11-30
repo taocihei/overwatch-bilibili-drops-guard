@@ -8,7 +8,6 @@ from bili_drop_guard.config import APP_DIR
 from bili_drop_guard.gui import main
 
 
-# Keep the entrypoint small so packaging and crash reporting stay predictable.
 def _run() -> None:
     try:
         if "--self-test-skynet" in sys.argv:
@@ -40,6 +39,10 @@ def _run() -> None:
         log_path = APP_DIR / "crash.log"
         detail = "".join(traceback.format_exception(type(exc), exc, exc.__traceback__))
         log_path.write_text(detail, encoding="utf-8")
+        from bili_drop_guard.updater import startup_event
+        if startup_event():
+            # Let the installer restore the previous version on startup failure.
+            sys.exit(1)
         try:
             ctypes.windll.user32.MessageBoxW(
                 None,
