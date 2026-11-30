@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -11,6 +12,78 @@ from bili_drop_guard.config import AppConfig, AccountProfile, sanitize_config
 
 
 class ConfigTest(unittest.TestCase):
+    def test_update_startup_can_read_legacy_config_without_replacing_it(self) -> None:
+        cookie = "SESSDATA=synthetic-legacy"
+        content = json.dumps({"cookie": cookie})
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / "config.json"
+            path.write_text(content, encoding="utf-8")
+            with patch.object(config, "CONFIG_PATH", path), patch.object(config, "_dpapi") as protect:
+                self.assertEqual(config.load_config(migrate_legacy=False).cookie, cookie)
+                protect.assert_not_called()
+            self.assertEqual(path.read_text(encoding="utf-8"), content)
+
+    @unittest.skipUnless(os.name == "nt", "Windows DPAPI")
+    def test_save_config_encrypts_and_loads_all_account_cookies(self) -> None:
+        main = "SESSDATA=synthetic-main; bili_jct=test-a"
+        alternate = "SESSDATA=synthetic-other; bili_jct=test-b"
+        saved_config = AppConfig(
+            account_name="主账号",
+            accounts=[AccountProfile("主账号", main), AccountProfile("小号", alternate)],
+            active_accounts=["小号"],
+        )
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / "config.json"
+            with patch.object(config, "CONFIG_PATH", path):
+                config.save_config(saved_config)
+                raw = path.read_text(encoding="utf-8")
+                data = json.loads(raw)
+                self.assertNotIn(main, raw)
+                self.assertNotIn(alternate, raw)
+                self.assertTrue(data["cookie"]["dpapi"])
+                self.assertTrue(all(account["cookie"]["dpapi"] for account in data["accounts"]))
+                loaded = config.load_config()
+                self.assertEqual(path.read_text(encoding="utf-8"), raw)
+
+        self.assertEqual(loaded.cookie, main)
+        self.assertEqual(loaded.accounts, saved_config.accounts)
+        self.assertEqual(loaded.active_accounts, ["小号"])
+
+    def test_unreadable_cookie_keeps_original_file_during_load_and_save(self) -> None:
+        content = json.dumps({
+            "cookie": "SESSDATA=synthetic-legacy",
+            "accounts": [{"name": "主账号", "cookie": {"dpapi": "Y29ycnVwdA=="}}],
+        })
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / "config.json"
+            path.write_text(content, encoding="utf-8")
+            with patch.object(config, "CONFIG_PATH", path):
+                with self.assertRaisesRegex(config.CookieConfigError, "无法解密"):
+                    config.load_config()
+                with self.assertRaisesRegex(config.CookieConfigError, "无法解密"):
+                    config.save_config(AppConfig())
+                self.assertEqual(path.read_text(encoding="utf-8"), content)
+                self.assertEqual(list(path.parent.glob(".config.json.*.tmp")), [])
+
+    def test_encryption_failure_warns_and_preserves_legacy_config(self) -> None:
+        cookie = "SESSDATA=synthetic-legacy"
+        content = json.dumps({"cookie": cookie})
+        warnings: list[str] = []
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / "config.json"
+            path.write_text(content, encoding="utf-8")
+            with patch.object(config, "CONFIG_PATH", path), patch.object(config, "_dpapi", side_effect=OSError(cookie)):
+                self.assertEqual(config.load_config(on_warning=warnings.append).cookie, cookie)
+                with self.assertRaisesRegex(config.CookieConfigError, "无法.*加密") as error:
+                    config.save_config(AppConfig(cookie=cookie))
+                self.assertEqual(path.read_text(encoding="utf-8"), content)
+                self.assertEqual(list(path.parent.glob(".config.json.*.tmp")), [])
+
+        self.assertNotIn(cookie, str(error.exception))
+        self.assertEqual(len(warnings), 1)
+        self.assertIn("迁移失败", warnings[0])
+        self.assertNotIn(cookie, warnings[0])
+
     def test_load_config_ignores_future_unknown_fields(self) -> None:
         original_path = config.CONFIG_PATH
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -65,6 +138,17 @@ class ConfigTest(unittest.TestCase):
         self.assertEqual(current_content, original_content)
         self.assertEqual(temporary_files, [])
 
+    def test_save_config_cleans_up_temp_file_when_fsync_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / "config.json"
+            original = '{"check_interval":42}'
+            path.write_text(original, encoding="utf-8")
+            with patch.object(config, "CONFIG_PATH", path), patch.object(config.os, "fsync", side_effect=OSError("flush failed")):
+                with self.assertRaisesRegex(OSError, "flush failed"):
+                    config.save_config(AppConfig(check_interval=55))
+            self.assertEqual(path.read_text(encoding="utf-8"), original)
+            self.assertEqual(list(path.parent.glob(".config.json.*.tmp")), [])
+
     def test_load_config_clears_legacy_default_task_ids(self) -> None:
         original_path = config.CONFIG_PATH
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -108,17 +192,47 @@ class ConfigTest(unittest.TestCase):
         self.assertEqual(loaded.cookie, "")
         self.assertEqual(loaded.room_id, config.DEFAULT_ROOM_ID)
 
+    def test_nonfinite_numeric_fields_fall_back_individually(self) -> None:
+        cases = (
+            ({"check_interval": float("inf"), "watch_threads": 7}, config.DEFAULT_CHECK_INTERVAL, 7),
+            ({"check_interval": 56, "claim_threads": float("-inf")}, 56, 1),
+            ({"check_interval": 60, "watch_threads": float("nan"), "config_version": float("inf")}, 60, 1),
+        )
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / "config.json"
+            with patch.object(config, "CONFIG_PATH", path):
+                for numeric_data, interval, threads in cases:
+                    with self.subTest(data=numeric_data):
+                        path.write_text(json.dumps({**numeric_data, "room_id": "123456", "auto_claim": False}), encoding="utf-8")
+                        loaded = config.load_config()
+                        self.assertEqual(loaded.check_interval, interval)
+                        self.assertEqual(loaded.watch_threads, threads)
+                        self.assertEqual(loaded.room_id, "123456")
+                        self.assertFalse(loaded.auto_claim)
+
     def test_load_config_migrates_cookie_to_account_profile(self) -> None:
         original_path = config.CONFIG_PATH
         with tempfile.TemporaryDirectory() as temp_dir:
             try:
                 config.CONFIG_PATH = Path(temp_dir) / "config.json"
                 config.CONFIG_PATH.write_text(
-                    json.dumps({"cookie": "SESSDATA=a;bili_jct=b", "account_name": "主账号", "config_version": 2}, ensure_ascii=False),
+                    json.dumps({
+                        "cookie": "SESSDATA=a;bili_jct=b",
+                        "account_name": "主账号",
+                        "config_version": 2,
+                        "future_option": {"enabled": True},
+                    }, ensure_ascii=False),
                     encoding="utf-8",
                 )
 
                 loaded = config.load_config()
+                if os.name == "nt":
+                    migrated = config.CONFIG_PATH.read_text(encoding="utf-8")
+                    self.assertNotIn("SESSDATA=a;bili_jct=b", migrated)
+                    data = json.loads(migrated)
+                    self.assertTrue(data["cookie"]["dpapi"])
+                    self.assertEqual(data["future_option"], {"enabled": True})
+                    self.assertEqual(config.load_config(), loaded)
             finally:
                 config.CONFIG_PATH = original_path
 

@@ -179,6 +179,12 @@ class MultiAccountWatcher:
         starting = self._start_thread is not None and self._start_thread.is_alive()
         return starting or any(getattr(child, "running", False) for _name, child in self._children)
 
+    @property
+    def claiming(self) -> bool:
+        return bool(self._claim_thread and self._claim_thread.is_alive()) or any(
+            getattr(child, "claiming", False) for _, child in self._children
+        )
+
     def get_watch_status_snapshot(self) -> tuple[list[WatchWorkerStatus], str]:
         rows: list[WatchWorkerStatus] = []
         normal_routes = 0
@@ -317,7 +323,10 @@ class MultiAccountWatcher:
                 self._stop.wait(self._stagger_seconds)
                 if self._stop.is_set():
                     return
-            self._delegate_to_child(child, name, "claim_completed_tasks", "领取触发")
+            with self._lifecycle_lock:
+                if self._stop.is_set():
+                    return
+                self._delegate_to_child(child, name, "claim_completed_tasks", "领取触发")
 
     def _await_claim_for_test(self) -> None:
         if self._claim_thread is not None:

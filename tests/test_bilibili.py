@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import unittest
 from datetime import datetime, timedelta, timezone
 
@@ -17,9 +18,53 @@ from bili_drop_guard.bilibili import (
     _response_server_timestamp,
     normalize_room_id,
 )
+from bili_drop_guard.watcher import LiveWatcher, WatchOptions
 
 
 class BilibiliRoomTest(unittest.TestCase):
+    def test_undated_activity_sections_use_official_live_minutes(self) -> None:
+        def task(task_id: str, name: str, tiers: list[tuple[str, int]], current: int) -> dict:
+            return {
+                "taskId": task_id,
+                "taskName": name,
+                "checkpoints": [
+                    {"alias": alias, "ztasksid": f"{task_id}-{target}",
+                     "list": [{"cur_value": current, "limit": target}]}
+                    for alias, target in tiers
+                ],
+            }
+
+        region = task("region", "每日观看CS分区直播", [("观看45分钟", 45)], 44)
+        videos = task("videos", "每日观看Major稿件", [("每日观看5个", 5)], 5)
+        official = task("official", "每日观看官方赛事直播",
+                        [(f"观看{minutes}分钟", minutes) for minutes in (15, 30, 60, 90)], 20)
+        state = {"EraTasklistPc": [{"tasklist": [region, videos]}, {"tasklist": [official]}]}
+        response = requests.Response()
+        response.status_code = 200
+        response.encoding = "utf-8"
+        payload = json.dumps(state, ensure_ascii=False)
+        response._content = f"<script>window.__initialState = {payload};</script>".encode()
+        client = BilibiliClient("")
+        try:
+            client.session.get = lambda *_args, **_kwargs: response  # type: ignore[method-assign]
+            activity = client.discover_live_activity_tasks("1498471")
+        finally:
+            client.close()
+        live_watcher = LiveWatcher(WatchOptions(cookie="", room_id="1498471"), lambda _: None)
+        focused, _label, hidden = live_watcher._focus_task_nodes(activity["tasks"])
+        self.assertEqual(len(focused), 6)
+        self.assertEqual(hidden, 0)
+        self.assertEqual([node["target"] for node in live_watcher._watch_progress_nodes(activity)], [15, 30, 60, 90])
+        self.assertEqual(live_watcher._task_summary_progress_score(activity), 20)
+        self.assertIn("90 分钟", live_watcher._summarize_task(activity))
+        all_watch = live_watcher._watch_progress_nodes(activity, prefer_official=False)
+        self.assertEqual({node["parent_task_id"] for node in all_watch}, {"region", "official"})
+        video_only = {
+            "tasks": [node for node in focused if node["parent_task_id"] == "videos"],
+            "tracking_task_ids": ["videos"],
+        }
+        self.assertEqual(live_watcher._watch_progress_nodes(video_only), [])
+
     def test_nested_dict_iterator_handles_deep_activity_state(self) -> None:
         root: dict[str, object] = {}
         cursor = root

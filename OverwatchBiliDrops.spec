@@ -23,14 +23,16 @@ tcl_dll = python_root / 'DLLs' / 'tcl86t.dll'
 tk_dll = python_root / 'DLLs' / 'tk86t.dll'
 
 required_tk_resources = (
-    tcl_library,
-    tk_library,
-    tkinter_lib,
+    tcl_library / 'init.tcl',
+    tk_library / 'tk.tcl',
+    tk_library / 'ttk' / 'ttk.tcl',
+    tk_library / 'ttk' / 'fonts.tcl',
+    tkinter_lib / '__init__.py',
     tkinter_pyd,
     tcl_dll,
     tk_dll,
 )
-missing_tk_resources = [str(path) for path in required_tk_resources if not path.exists()]
+missing_tk_resources = [str(path) for path in required_tk_resources if not path.is_file()]
 if missing_tk_resources:
     raise RuntimeError(
         'Missing required Tcl/Tk packaging resources: '
@@ -40,6 +42,7 @@ if missing_tk_resources:
 
 datas = [
     ('assets/app.ico', 'assets'),
+    ('assets/install-update.ps1', 'assets'),
     ('assets/live_watch_skynet.wasm', 'assets'),
 ]
 binaries = []

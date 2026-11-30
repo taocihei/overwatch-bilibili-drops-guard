@@ -1,0 +1,47 @@
+name: Windows release
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+      - name: Check release tag
+        shell: pwsh
+        run: |
+          $version = python -c "from bili_drop_guard import __version__; print(__version__)"
+          if ($env:GITHUB_REF_NAME -cnotmatch '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$' -or $env:GITHUB_REF_NAME -cne "v$version") {
+            throw 'Tag and application version must match.'
+          }
+      - run: python -m pip install -r requirements.txt pytest
+      - run: python -m pytest -q tests
+      - run: ./build.ps1
+      - name: Publish tested portable EXE
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $name = "OverwatchBiliDrops-$env:GITHUB_REF_NAME.exe"
+          $exe = Get-Item -LiteralPath (Join-Path dist $name)
+          if ("v$($exe.VersionInfo.ProductVersion)" -cne $env:GITHUB_REF_NAME) { throw 'Windows version resource mismatch.' }
+          $digest = (Get-FileHash -LiteralPath $exe.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+          $sum = "$($exe.FullName).sha256"
+          [IO.File]::WriteAllText($sum, "$digest  $name`n")
+          gh release create $env:GITHUB_REF_NAME $exe.FullName $sum --verify-tag --generate-notes --title $env:GITHUB_REF_NAME

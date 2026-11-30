@@ -46,8 +46,8 @@ class FakeLogText:
 
     def configure(self, **_kwargs) -> None: ...
 
-    def delete(self, _start: str, _end: str) -> None:
-        self.value = ""
+    def delete(self, _start: str, end: str) -> None:
+        self.value = "" if end == "end" else "".join(self.value.splitlines(keepends=True)[int(end.split(".")[0]) - 1:])
 
     def insert(self, _index: str, value: str) -> None:
         self.value += value
@@ -57,6 +57,9 @@ class FakeLogText:
 
     def see(self, _index: str) -> None:
         self.seen_end = True
+
+    def index(self, index: str) -> str:
+        return "1.0" if not self.value else f"{len(self.value.splitlines()) + 1}.0"
 
 
 class FakeBoolVar:
@@ -649,7 +652,7 @@ class GuiAccountSelectionTest(unittest.TestCase):
         self.assertEqual(app.account_name_var.get(), "主号")
         self.assertEqual(app.cookie_text.get("1.0", "end"), "unsaved-cookie")
         saved.assert_called_once_with(config)
-        self.assertTrue(any("小号：参与挂机" in item for item in app.logs))
+        self.assertTrue(any("小号：加入下次观看" in item for item in app.logs))
 
     def test_new_account_clears_editor_and_uses_unique_name(self) -> None:
         app = object.__new__(gui.App)

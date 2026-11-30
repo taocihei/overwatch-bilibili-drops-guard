@@ -49,6 +49,7 @@ class SponsorOrder:
     expires_at: str = ""
     qr_content: str = ""
     expires_in_seconds: int = 0
+    status: str = "pending"
 
 
 @dataclass(frozen=True)
@@ -61,6 +62,7 @@ class SponsorOrderBatch:
 class SponsorOrderStatus:
     state: str
     message: str = ""
+    reconciliation_pending: bool = False
 
     @property
     def paid(self) -> bool:
@@ -68,7 +70,7 @@ class SponsorOrderStatus:
 
     @property
     def terminal(self) -> bool:
-        return self.state in {"paid", "expired", "closed"}
+        return self.state in {"paid", "closed"} or (self.state == "expired" and not self.reconciliation_pending)
 
 
 class SponsorClient:
@@ -215,6 +217,9 @@ class SponsorClient:
         qr_url = str(payload.get("qr_url") or "").strip()
         fallback_qr_url = str(payload.get("fallback_qr_url") or "").strip()
         qr_content = str(payload.get("qr_content") or "").strip()
+        status = str(payload.get("status") or "pending").strip().lower()
+        if status == "closed":
+            status = "expired"
         if not order_id:
             raise SponsorError("赞助服务未返回订单号")
         if qr_url and not _is_safe_remote_url(qr_url):
@@ -223,14 +228,16 @@ class SponsorClient:
             raise SponsorError("赞助服务返回的备用二维码地址无效")
         if qr_content and not _is_safe_qr_content(qr_content):
             raise SponsorError("赞助服务返回的二维码内容无效")
-        if not qr_content and not qr_url and not fallback_qr_url:
+        if status not in {"pending", "paid", "expired"}:
+            raise SponsorError("赞助服务返回了未知订单状态")
+        if status == "pending" and not qr_content and not qr_url and not fallback_qr_url:
             raise SponsorError("赞助服务未返回二维码")
         try:
             expires_in_seconds = max(
                 0,
                 min(24 * 60 * 60, int(float(payload.get("expires_in_seconds") or 0))),
             )
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             expires_in_seconds = 0
         return SponsorOrder(
             order_id=order_id,
@@ -240,6 +247,7 @@ class SponsorClient:
             expires_at=str(payload.get("expires_at") or "").strip(),
             qr_content=qr_content,
             expires_in_seconds=expires_in_seconds,
+            status=status,
         )
 
     def query_order(self, order_id: str) -> SponsorOrderStatus:
@@ -262,6 +270,7 @@ class SponsorClient:
         return SponsorOrderStatus(
             state=state,
             message=str(payload.get("message") or "").strip(),
+            reconciliation_pending=state == "expired" and payload.get("reconciliation_pending") is True,
         )
 
     def download_qr(self, qr_url: str) -> bytes:

@@ -52,9 +52,9 @@ def test_onefile_build_does_not_bundle_every_selenium_and_pillow_module() -> Non
 
 def test_release_build_launches_and_cleans_up_packaged_gui() -> None:
     script = BUILD_SCRIPT.read_text(encoding="utf-8")
+    verifier = (ROOT / "tools" / "verify_packaged_gui.py").read_text(encoding="utf-8")
     assert "--self-test-browser-drivers" in script
-    assert "$guiSmokeProcess" in script
-    assert "MainWindowHandle -ne 0" in script
-    assert "$_.Responding" in script
-    assert "Packaged GUI smoke test" in script
-    assert "Stop-Process" in script
+    assert "verify_packaged_gui.py $versionedArtifact $version" in script
+    assert "CreateDesktopW" in verifier
+    assert "EnumDesktopWindows" in verifier
+    assert "TerminateJobObject" in verifier

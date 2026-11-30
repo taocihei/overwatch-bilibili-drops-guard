@@ -10,6 +10,7 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import tkinter as tk
+import tkinter.font as tkfont
 from tkinter import ttk
 
 from bili_drop_guard import gui
@@ -110,6 +111,44 @@ class RoundedPanelLayoutTest(_HiddenRootCase):
 
 
 class StartupRenderingRegressionTest(unittest.TestCase):
+    @unittest.skipUnless(gui.sys.platform == "win32", "Windows first-frame presentation")
+    def test_main_and_help_are_laid_out_before_becoming_opaque(self) -> None:
+        original = tk.Wm.attributes
+        revealed = []
+
+        def observe(window, *args, **kwargs):
+            if args == ("-alpha", 1.0):
+                self.assertTrue(window.winfo_viewable())
+                if isinstance(window, gui.App):
+                    regions = [window.brand, window.credential_panel, window.controls, window.status_cell, window.log_wrap]
+                    self.assertEqual(window._narrow_layout, window.winfo_width() < 1200)
+                    self.assertEqual(window._compact_layout, window.winfo_height() < 900)
+                else:
+                    regions = [window.title_label, *window.content.winfo_children()]
+                    self.assertGreater(len(regions), 1)
+                for region in regions:
+                    self.assertTrue(region.winfo_viewable())
+                    self.assertGreater(region.winfo_height(), 1)
+                revealed.append(window)
+            return original(window, *args, **kwargs)
+
+        with (
+            patch.object(tk.Wm, "attributes", observe),
+            patch.object(gui, "load_config", return_value=gui.AppConfig()),
+            patch.object(gui, "save_config"),
+            patch.object(gui, "load_or_create_install_id", return_value="test-install-id"),
+            patch.object(gui.App, "_load_persistent_sponsor_order_cache"),
+            patch.object(gui.App, "_warm_sponsor_service"),
+        ):
+            app = gui.App()
+            try:
+                dialog = gui.build_onboarding_guide(app)
+                self.assertEqual(revealed, [app, dialog])
+                self.assertEqual(app.grab_current(), dialog)
+                dialog.request_close()
+            finally:
+                app.destroy()
+
     def test_sponsor_warmup_is_deferred_until_after_first_frame(self) -> None:
         config = gui.AppConfig(room_id=gui.DEFAULT_ROOM_ID, auto_claim=False, watch_threads=1)
         with (
@@ -138,6 +177,7 @@ class SmallWindowLayoutRegressionTest(unittest.TestCase):
 
     def test_three_digit_watch_connection_value_is_not_clipped(self) -> None:
         app = gui.App(preview_mode=True)
+        app.deiconify()
         try:
             app.geometry("1280x840+0+0")
             app.watch_threads_var.set(100)
@@ -162,6 +202,7 @@ class SmallWindowLayoutRegressionTest(unittest.TestCase):
 
     def test_minimum_window_keeps_overview_text_and_log_header_complete(self) -> None:
         app = gui.App(preview_mode=True)
+        app.deiconify()
         try:
             app.geometry("1080x660+0+0")
             for _ in range(6):
@@ -185,6 +226,7 @@ class SmallWindowLayoutRegressionTest(unittest.TestCase):
 
     def test_default_window_shows_complete_settings_and_expanded_log_area(self) -> None:
         app = gui.App(preview_mode=True)
+        app.deiconify()
         try:
             app.geometry("1280x840+0+0")
             for _ in range(5):
@@ -226,6 +268,7 @@ class SmallWindowLayoutRegressionTest(unittest.TestCase):
 
     def test_status_metrics_keep_complete_labels_in_independent_rows(self) -> None:
         app = gui.App(preview_mode=True)
+        app.deiconify()
         try:
             app.geometry("1280x840+0+0")
             for _ in range(5):
@@ -236,18 +279,29 @@ class SmallWindowLayoutRegressionTest(unittest.TestCase):
                 ["启动时间", "运行时长", "下次计时", "网络状态"],
             )
             self.assertEqual(len(app.status_metric_rows), 4)
-            for row, label in zip(app.status_metric_rows, app.status_metric_labels):
-                self.assertGreaterEqual(label.winfo_width(), label.winfo_reqwidth())
-                self.assertGreaterEqual(label.winfo_rootx(), row.winfo_rootx() + 20)
-                self.assertLessEqual(
-                    label.winfo_rootx() + label.winfo_width(),
-                    row.winfo_rootx() + row.winfo_width(),
-                )
+            for geometry, size in (("1280x840", 11), ("1080x660", 16)):
+                with self.subTest(geometry=geometry, font_size=size):
+                    app.geometry(geometry)
+                    for label in app.status_metric_labels:
+                        label.configure(font=("Microsoft YaHei UI", size))
+                    app.update()
+                    for row, label in zip(app.status_metric_rows, app.status_metric_labels):
+                        face = tkfont.Font(root=app, font=label.cget("font"))
+                        inset = sum(label.winfo_pixels(label.cget(option)) for option in ("borderwidth", "highlightthickness"))
+                        text_width = label.winfo_width() - 2 * (inset + label.winfo_pixels(label.cget("padx")))
+                        text_height = label.winfo_height() - 2 * (inset + label.winfo_pixels(label.cget("pady")))
+                        self.assertGreaterEqual(text_width, face.measure(label.cget("text")))
+                        self.assertGreaterEqual(text_height, face.metrics("linespace"))
+                        self.assertGreaterEqual(label.winfo_rootx(), row.winfo_rootx() + 20)
+                        value = row.grid_slaves(row=0, column=2)[0]
+                        self.assertLessEqual(label.winfo_rootx() + label.winfo_width() + 8, value.winfo_rootx())
+                        self.assertLessEqual(row.winfo_rooty() + row.winfo_height(), app.status_cell.winfo_rooty() + app.status_cell.winfo_height())
         finally:
             app.destroy()
 
     def test_default_runtime_metrics_keep_label_and_value_separated(self) -> None:
         app = gui.App(preview_mode=True)
+        app.deiconify()
         try:
             app.geometry("1280x840+0+0")
             for _ in range(5):
@@ -272,8 +326,34 @@ class SmallWindowLayoutRegressionTest(unittest.TestCase):
         finally:
             app.destroy()
 
+    def test_account_list_changes_update_scroll_range_without_resizing_window(self) -> None:
+        app = gui.App(preview_mode=True)
+        app.deiconify()
+        try:
+            app.geometry("1080x660+0+0")
+            app.update()
+            app.config_data.accounts = [gui.AccountProfile(name=f"账号 {n}") for n in range(16)]
+            app._build_account_checklist()
+            app.update()
+
+            viewport = app.settings_canvas
+            self.assertLess(viewport.yview()[1], 1.0)
+            viewport.yview_moveto(1.0)
+            app.update()
+            self.assertGreaterEqual(app.room_entry.winfo_rooty(), viewport.winfo_rooty())
+            self.assertLessEqual(app.room_entry.winfo_rooty() + app.room_entry.winfo_height(),
+                                 viewport.winfo_rooty() + viewport.winfo_height())
+
+            app.config_data.accounts.clear()
+            app._build_account_checklist()
+            app.update()
+            self.assertEqual(viewport.yview(), (0.0, 1.0))
+        finally:
+            app.destroy()
+
     def test_two_accounts_keep_account_actions_visible_at_default_size(self) -> None:
         app = gui.App(preview_mode=True)
+        app.deiconify()
         try:
             app.config_data = gui.AppConfig(
                 cookie="SESSDATA=a",
@@ -289,6 +369,7 @@ class SmallWindowLayoutRegressionTest(unittest.TestCase):
             app.cookie_text.delete("1.0", "end")
             app.cookie_text.insert("1.0", "SESSDATA=a")
             app._build_account_checklist()
+            app._select_account_for_edit("默认账号")
             app.geometry("1280x840+0+0")
             for _ in range(6):
                 app.update()
@@ -317,6 +398,7 @@ class SmallWindowAndButtonLayoutTest(_HiddenRootCase):
 
     def test_primary_and_account_actions_are_reachable_at_minimum_size(self) -> None:
         app = gui.App(preview_mode=True)
+        app.deiconify()
         try:
             app.geometry("1080x660+0+0")
             for _ in range(5):
@@ -327,10 +409,13 @@ class SmallWindowAndButtonLayoutTest(_HiddenRootCase):
                 app.winfo_rootx() + app.winfo_width(),
             )
 
+            self.assertTrue(app.login_first_button.winfo_viewable())
+            self.assertFalse(app.cookie_text.winfo_viewable())
+            app._show_account_editor(manual=True)
             app.settings_canvas.yview_moveto(1.0)
             for _ in range(5):
                 app.update()
-            wanted = {"添加账号", "取消新增", "B站验证", "清空", "▶ 开始挂宝", "领取奖励"}
+            wanted = {"保存账号", "取消", "B站验证", "清空", "▶ 开始观看", "领取奖励"}
             found: dict[str, tk.Misc] = {}
 
             def collect(widget: tk.Misc) -> None:
@@ -420,6 +505,55 @@ class WatchStatusCardExpandedTest(_HiddenRootCase):
 
 
 class AccountChecklistTest(_HiddenRootCase):
+    def test_first_login_and_selected_accounts_share_the_start_flow(self) -> None:
+        app = gui.App(preview_mode=True)
+        app.deiconify()
+
+        def complete_login(button: gui.LabelButton, uid: int) -> None:
+            result = SimpleNamespace(browser="测试浏览器", cookie_header=f"DedeUserID={uid}; SESSDATA=test-{uid}")
+            with patch.object(gui, "capture_bilibili_cookie", return_value=result):
+                button.command()
+                app.cookie_capture_thread.join(timeout=2)
+            self.assertFalse(app.cookie_capture_thread.is_alive())
+            while not app.log_queue.empty():
+                app._process_log_message(app.log_queue.get_nowait())
+            app.update()
+
+        try:
+            app.update()
+            self.assertTrue(app.login_first_button.winfo_viewable())
+            self.assertFalse(app.cookie_text.winfo_viewable())
+            self.assertEqual(app.watch_plan_var.get(), "请先登录 B 站")
+            with patch.object(gui, "save_config"):
+                complete_login(app.login_first_button, 101)
+                self.assertEqual(app._current_config().active_accounts, ["默认账号"])
+                self.assertFalse(app.login_first_button.winfo_viewable())
+                self.assertFalse(app.cookie_text.winfo_viewable())
+                self.assertIn("1 个账号", app.watch_plan_var.get())
+
+                app.add_account_button.command()
+                self.assertEqual(app._editor_login_button.text, "登录并添加")
+                complete_login(app._editor_login_button, 202)
+                app.watch_threads_var.set(12)
+                self.assertEqual(app.watch_plan_var.get(), "已选 2 个账号 · 共 24 路")
+                for row in app._account_check_frame.winfo_children():
+                    if row.account_name == "账号 2":
+                        check = next(child for child in row.inner.winfo_children() if isinstance(child, gui.AccountCheck))
+                        check._toggle()
+                self.assertEqual(app.watch_plan_var.get(), "已选 1 个账号 · 共 12 路")
+                check._toggle()
+
+                with patch.object(gui, "MultiAccountWatcher") as make_watcher:
+                    make_watcher.return_value.get_watch_status_snapshot.return_value = ([], "启动中")
+                    app.start_button.command()
+                options = make_watcher.call_args.args[0]
+                self.assertEqual([(name, option.watch_threads) for name, option in options],
+                                 [("默认账号", 12), ("账号 2", 12)])
+                make_watcher.return_value.start.assert_called_once()
+        finally:
+            app.watcher = None
+            app.destroy()
+
     def _editor_app(self) -> gui.App:
         app = object.__new__(gui.App)
         app.config_data = SimpleNamespace(
@@ -472,7 +606,7 @@ class AccountChecklistTest(_HiddenRootCase):
 
         walk(app._account_check_frame)
         row_buttons = [child.text for child in descendants if isinstance(child, gui.LabelButton)]
-        self.assertEqual(row_buttons.count("删除"), 2)
+        self.assertEqual(row_buttons, ["管理", "管理"])
         self.assertNotIn("正在编辑", row_buttons)
         self.assertNotIn("编辑", row_buttons)
         self.assertEqual(sum(isinstance(child, gui.AccountCheck) for child in descendants), 2)
@@ -619,9 +753,9 @@ class OnboardingGuideTest(_HiddenRootCase):
 
             collect(toplevel)
             combined = "\n".join(texts)
-            self.assertIn("获取 Cookie", combined)
-            self.assertIn("确认直播间", combined)
-            self.assertIn("开始计时", combined)
+            self.assertIn("登录 B 站", combined)
+            self.assertIn("选择观看账号", combined)
+            self.assertIn("确认直播间并开始", combined)
             self.assertIn("领取奖励", combined)
         finally:
             toplevel.destroy()
@@ -734,7 +868,8 @@ class SponsorDialogFlowTest(unittest.TestCase):
             start_order.assert_called_once_with()
             self.assertNotIn("生成赞助二维码", texts)
             self.assertNotIn("确认金额", texts)
-            self.assertEqual(dialog.title_label.winfo_manager(), "")
+            self.assertEqual(dialog.title_label.winfo_manager(), "grid")
+            self.assertEqual(texts.count("支持作者"), 1)
             self.assertIn("支持作者", texts)
             self.assertIn("已经支持过？", texts)
             self.assertIn("查看交流群  →", texts)
@@ -767,6 +902,7 @@ class SponsorDialogFlowTest(unittest.TestCase):
 
     def test_sponsor_dialog_lists_requested_amounts_and_retry_button_fits(self) -> None:
         app = gui.App(preview_mode=True)
+        app.deiconify()
         app.geometry("1280x840+80+60")
         start_order = MagicMock()
         app._start_sponsor_order = start_order  # type: ignore[method-assign]
@@ -930,12 +1066,14 @@ class SponsorDialogFlowTest(unittest.TestCase):
             cache_result=False,
         )
 
-    def test_startup_prefetches_presets_independently_default_first(self) -> None:
+    def test_startup_prefetches_default_first_and_batches_remaining_presets(self) -> None:
         amounts = ["10.00", "5.00", "20.00", "50.00", "100.00"]
-        clients = [MagicMock() for _ in amounts]
-        for amount, client in zip(amounts, clients):
-            client.create_order.return_value = gui.SponsorOrder(order_id=f"order-{amount}", amount=amount)
-            client.download_order_qr.return_value = b"qr"
+        default_client, batch_client = MagicMock(), MagicMock()
+        default_client.create_order.return_value = gui.SponsorOrder(order_id="order-10", amount="10.00")
+        batch_client.reserve_orders.return_value.orders = [
+            gui.SponsorOrder(order_id=f"order-{amount}", amount=amount) for amount in amounts[1:]
+        ]
+        default_client.download_order_qr.return_value = batch_client.download_order_qr.return_value = b"qr"
 
         class ImmediateThread:
             def __init__(self, *, target, **_kwargs) -> None:
@@ -964,19 +1102,23 @@ class SponsorDialogFlowTest(unittest.TestCase):
             patch.object(
                 gui.SponsorClient,
                 "from_environment",
-                side_effect=clients,
+                side_effect=[default_client, batch_client],
             ),
             patch.object(gui.threading, "Thread", ImmediateThread),
         ):
             gui.App._warm_sponsor_service(app)
 
-        for amount, client in zip(amounts, clients):
-            client.create_order.assert_called_once_with(
-                amount, app_version=gui.__version__, install_id=app._sponsor_install_id,
-                checkout_intent_id=app._sponsor_checkout_intent_id,
-            )
-            client.reserve_orders.assert_not_called()
-            client.close.assert_called_once()
+        request_info = {
+            "app_version": gui.__version__,
+            "install_id": app._sponsor_install_id,
+            "checkout_intent_id": app._sponsor_checkout_intent_id,
+        }
+        default_client.create_order.assert_called_once_with("10.00", **request_info)
+        batch_client.reserve_orders.assert_called_once_with(amounts[1:], **request_info)
+        batch_client.create_order.assert_not_called()
+        default_client.close.assert_called_once()
+        batch_client.close.assert_called_once()
+        self.assertEqual(app._persist_sponsor_order_cache.call_count, 2)
         self.assertEqual(set(app._sponsor_order_cache), set(amounts))
         self.assertTrue(app._sponsor_warm_ready.is_set())
         self.assertTrue(app._sponsor_prefetch_ready.is_set())
@@ -985,7 +1127,9 @@ class SponsorDialogFlowTest(unittest.TestCase):
     def test_failed_amount_does_not_prevent_other_presets(self) -> None:
         priority_client = MagicMock(name="priority")
         batch_client = MagicMock()
-        batch_client.create_order.side_effect = SponsorError("amount unavailable")
+        batch_client.reserve_orders.side_effect = SponsorError("batch unavailable")
+        failed_client = MagicMock()
+        failed_client.create_order.side_effect = SponsorError("amount unavailable")
         fallback_clients = [MagicMock(name=f"fallback-{index}") for index in range(3)]
         created_amounts: list[str] = []
         for client in [priority_client, *fallback_clients]:
@@ -1022,7 +1166,7 @@ class SponsorDialogFlowTest(unittest.TestCase):
             patch.object(
                 gui.SponsorClient,
                 "from_environment",
-                side_effect=[priority_client, batch_client, *fallback_clients],
+                side_effect=[priority_client, batch_client, failed_client, *fallback_clients],
             ),
             patch.object(gui.threading, "Thread", ImmediateThread),
         ):
@@ -1145,6 +1289,32 @@ class SponsorDialogFlowTest(unittest.TestCase):
         app._start_sponsor_order.assert_called_once_with(automatic_retry=True)
         app._show_sponsor_retry.assert_not_called()
         self.assertEqual(app._sponsor_auto_refresh_attempts, 1)
+
+    def test_expired_order_is_kept_while_payment_is_still_being_reconciled(self) -> None:
+        app = SimpleNamespace(
+            _sponsor_generation=4,
+            _sponsor_dialog_exists=MagicMock(return_value=True),
+            _sponsor_status_var=MagicMock(),
+            _sponsor_qr_label=MagicMock(),
+            _schedule_sponsor_poll=MagicMock(),
+            _forget_current_sponsor_order=MagicMock(),
+        )
+        gui.App._apply_sponsor_status(app, 4, gui.SponsorOrderStatus(state="expired", reconciliation_pending=True))
+        app._schedule_sponsor_poll.assert_called_once_with(10000)
+        app._forget_current_sponsor_order.assert_not_called()
+
+    def test_order_timeout_preserves_checkout_intent_for_server_recovery(self) -> None:
+        app = SimpleNamespace(
+            _sponsor_generation=4,
+            _sponsor_dialog_exists=MagicMock(return_value=True),
+            _sponsor_status_var=MagicMock(),
+            _sponsor_qr_label=MagicMock(),
+            _show_sponsor_retry=MagicMock(),
+            _rotate_sponsor_checkout_intent=MagicMock(),
+        )
+        gui.App._finish_sponsor_error(app, 4, "服务暂时不可用", retry_original=True)
+        app._show_sponsor_retry.assert_called_once()
+        app._rotate_sponsor_checkout_intent.assert_not_called()
 
     def test_paid_provider_status_returns_success_and_reveals_group(self) -> None:
         app = SimpleNamespace(

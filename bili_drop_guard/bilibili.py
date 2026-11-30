@@ -3,14 +3,18 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import os
 import random
 import re
+import ssl
+import threading
 import time
 import urllib.parse
 from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
+from functools import lru_cache
 from http.cookies import SimpleCookie
 from typing import Any, Dict, List
 from uuid import uuid4
@@ -143,6 +147,18 @@ def make_session_device_uuid() -> str:
     return str(uuid4())
 
 
+_watch_tls_lock = threading.Lock()
+
+
+@lru_cache(maxsize=1)
+def _watch_tls_context(cafile: str | None, capath: str | None) -> ssl.SSLContext:
+    if cafile:
+        return ssl.create_default_context(cafile=cafile)
+    if capath:
+        return ssl.create_default_context(capath=capath)
+    return httpx.create_ssl_context(trust_env=False)
+
+
 class _HttpxSessionAdapter:
     """Expose the small requests.Session surface used by BilibiliClient.
 
@@ -151,7 +167,9 @@ class _HttpxSessionAdapter:
     """
 
     def __init__(self) -> None:
-        self._client = httpx.Client(timeout=20.0)
+        with _watch_tls_lock:
+            context = _watch_tls_context(os.getenv("SSL_CERT_FILE"), os.getenv("SSL_CERT_DIR"))
+        self._client = httpx.Client(timeout=20.0, verify=context)
         self.headers = self._client.headers
         self.cookies = self._client.cookies
 
@@ -1037,6 +1055,7 @@ def _activity_checkpoint_tasks(
         node: dict[str, Any] = {
             "task_id": task_id,
             "parent_task_id": parent_task_id,
+            "parent_task_name": parent_name,
             "task_name": task_name,
             "award_name": award_name,
             "award_sid": checkpoint.get("awardsid") or checkpoint.get("award_sid") or "",
@@ -1299,7 +1318,7 @@ def _tab_panel_label(panel: Any) -> str:
 
 def _group_label_for_index(labels: list[str], index: int) -> str:
     if not labels:
-        return f"第 {index + 1} 组"
+        return ""
     if index < len(labels):
         return labels[index]
     return labels[-1]
