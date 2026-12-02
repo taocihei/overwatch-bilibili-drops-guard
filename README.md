@@ -50,6 +50,43 @@
 - `观看进度`：优先显示本次观看进度，比如“还差 48 分钟”“已完成，待领取”“已领取”。
 - `运行日志`：保留登录、计时、任务识别和领取记录，适合排查异常。
 
+## 无头模式（命令行）
+
+界面不是必须的。`cli.py` 复用和「开始挂宝」完全相同的核心链路（`build_account_options` → `MultiAccountWatcher`），不创建任何窗口，所以在断开远程桌面、锁屏、甚至没有可见登录会话的环境里都能运行。它读取和界面同一份 `config.json`，Cookie 不需要重新配置。
+
+```bash
+python cli.py --check          # 只校验配置并打印将要执行的任务，不联网
+python cli.py                  # 按 config.json 启动
+python cli.py --threads 3      # 本次运行用 3 路观看
+python cli.py --room 24691018 --no-auto-claim
+python cli.py --account 账号A --status-every 120 --log-file drops.log
+python cli.py --duration 600   # 跑 10 分钟自动停止，适合先试水
+```
+
+| 参数 | 说明 |
+|---|---|
+| `--config` | 指定配置路径，默认 `%APPDATA%\OverwatchBiliDrops\config.json` |
+| `--room` | 直播间号或完整直播间链接，覆盖配置 |
+| `--threads` | 本次运行的观看线程数 |
+| `--interval` | 任务检查间隔（秒） |
+| `--account` | 只挂指定账号，可重复 |
+| `--auto-claim` / `--no-auto-claim` | 覆盖自动领奖开关 |
+| `--duration` | 运行指定秒数后自动停止 |
+| `--status-every` | 状态播报间隔（秒），默认 60 |
+| `--log-file` | 同时把日志追加写入文件 |
+| `--check` | 只校验配置并打印将要执行的任务 |
+
+注意：
+
+- 命令行参数只对本次运行生效，不会写回 `config.json`；需要永久修改请改配置文件或界面。
+- 不要在界面已经挂宝时再启动 CLI，同一个 B 站账号会被重复建立会话。
+- 依赖与主程序一致（`requests`、`httpx`、`json5`、`wasmtime`），见 `requirements.txt`。
+- 适合做成计划任务常驻，例如：
+
+```powershell
+schtasks /create /tn "OverwatchDropsGuard" /sc onlogon /tr "\"C:\Path\To\pythonw.exe\" \"C:\Path\To\cli.py\""
+```
+
 ## v0.5.35 新增与修复
 
 - 修复 Windows 弹窗圆角裁切失效；连接详情和运行日志隐藏滚动条，保留滚轮滚动。
