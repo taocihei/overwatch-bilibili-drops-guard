@@ -4,11 +4,15 @@
 界面里「开始挂宝」做的事本质只有三步：
     读配置 -> build_account_options() -> MultiAccountWatcher.start()
 这里原样复用这条链路，日志改成写 stdout / 文件，因此不需要任何可交互桌面。
+
+既可以用 python.exe 跑（有控制台），也可以用 pythonw.exe 跑（无控制台），
+后者适合注册成计划任务在后台常驻。
 """
 
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 import threading
 import time
@@ -22,6 +26,15 @@ from bili_drop_guard.config import load_config, sanitize_config
 from bili_drop_guard.multi_account import MultiAccountWatcher, build_account_options
 
 DEFAULT_STATUS_EVERY = 60.0
+
+
+def _ensure_console() -> None:
+    """pythonw.exe 下 sys.stdout/stderr 是 None，替换成 devnull，避免 print 抛异常。"""
+
+    if sys.stdout is None:
+        sys.stdout = open(os.devnull, "w", encoding="utf-8")
+    if sys.stderr is None:
+        sys.stderr = sys.stdout
 
 
 def _build_log(log_file: str | None):
@@ -103,8 +116,11 @@ def _describe(config, pairs) -> str:
 
 def main(argv: list[str] | None = None) -> int:
     args = _parse_args(argv)
+    _ensure_console()
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+
+    log = _build_log(args.log_file)
 
     if args.config:
         config_module.CONFIG_PATH = Path(args.config)
@@ -116,18 +132,21 @@ def main(argv: list[str] | None = None) -> int:
         lambda duplicate, kept: duplicates.append(f"{duplicate} 与 {kept} 是同一 B 站账号，已合并"),
     )
     for message in duplicates:
-        print(message)
+        log(message)
     if not pairs:
-        print("没有可用账号：请在配置文件里保存 Cookie 并勾选账号（active_accounts）", file=sys.stderr)
+        message = "没有可用账号：请在配置文件里保存 Cookie 并勾选账号（active_accounts）"
+        log(message)
+        print(message, file=sys.stderr)
+        log.close()
         return 2
 
-    print(f"drops-guard {__version__} 配置：{config_module.CONFIG_PATH}")
-    print(_describe(config, pairs))
+    log(f"drops-guard {__version__} 配置：{config_module.CONFIG_PATH}")
+    log(_describe(config, pairs))
     if args.check:
-        print("--check 通过：配置可以用于无头挂宝")
+        log("--check 通过：配置可以用于无头挂宝")
+        log.close()
         return 0
 
-    log = _build_log(args.log_file)
     watcher = MultiAccountWatcher(pairs, log)
     log(f"启动无头挂宝：{len(pairs)} 个账号，每账号 {config.watch_threads} 路，房间 {config.room_id}")
     watcher.start()
@@ -163,9 +182,7 @@ def main(argv: list[str] | None = None) -> int:
             stopped = False
         if not stopped:
             log("仍有网络请求未退出，进程将直接结束")
-        close = getattr(log, "close", None)
-        if callable(close):
-            close()
+        log.close()
     return exit_code
 
 
